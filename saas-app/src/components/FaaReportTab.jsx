@@ -290,8 +290,7 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
                             );
                           })}
                           <tr className="bg-gray-100 font-bold">
-                            <td className="p-1.5 border border-black" colSpan="5">Monthly Totals</td>
-                            <td className="p-1.5 border border-black">â€”</td>
+                            <td className="p-1.5 border border-black" colSpan="6">Monthly Totals</td>
                             <td className="p-1.5 border border-black">{monthlyLogs.reduce((s, l) => s + (parseFloat(l.treatedAcreage) || parseFloat(l.totalAcreage) || 0), 0).toLocaleString()} ac</td>
                             <td className="p-1.5 border border-black">{(monthlyLogs.reduce((s, l) => { const m = parseFloat(l.flightTimeMinutes || 0); if (m > 0) return s + m; const v = parseFloat(l.flightTimeValue || 0); return s + (l.flightTimeUnit === 'Minutes' ? v : v * 60); }, 0) / 60).toFixed(2)} hrs</td>
                             <td className="p-1.5 border border-black" colSpan="5">Operational totals for reporting period</td>
