@@ -5,7 +5,8 @@ export const UOA_URL = 'https://www.1800wxbrief.com/Website/uoa';
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Format coordinates for wxbrief: DMS with spaces (e.g., "38 13 19 N 90 1 22 W")
+// Format coordinates for wxbrief: compact DMS (e.g., "381319N 0901223W")
+// FAA format: 6 digits for latitude (DDMMSS + N/S), 7 digits for longitude (DDDMMSS + E/W)
 const formatWxbriefDms = (lat, lon) => {
   const formatDms = (decimal, isLon) => {
     const value = parseFloat(decimal);
@@ -17,7 +18,8 @@ const formatWxbriefDms = (lat, lon) => {
     const min = Math.floor(totalSec / 60);
     const sec = totalSec - min * 60;
     const hemi = isLon ? (value < 0 ? 'W' : 'E') : (value < 0 ? 'S' : 'N');
-    return `${deg} ${min} ${sec} ${hemi}`;
+    // Compact format: DDMMSS (or DDDMMSS for longitude) + hemisphere
+    return `${String(deg).padStart(isLon ? 3 : 2, '0')}${String(min).padStart(2, '0')}${String(sec).padStart(2, '0')}${hemi}`;
   };
   return `${formatDms(lat, false)} ${formatDms(lon, true)}`;
 };
@@ -39,7 +41,7 @@ const localParts = (date) => {
 };
 
 // Values in the order the 1800wxbrief "UAS Operating Area (UOA) with NOTAM" form asks for them.
-export const buildUoaFields = (notam, aircraftIds, company) => {
+export const buildUoaFields = (notam, aircraftIds, company, exemptionNo = '') => {
   const start = localParts(notam.windowStartUtc ? new Date(notam.windowStartUtc) : null);
   const end = localParts(notam.windowEndUtc ? new Date(notam.windowEndUtc) : null);
   const lat = parseFloat(notam.centerLat);
@@ -60,6 +62,7 @@ export const buildUoaFields = (notam, aircraftIds, company) => {
     centerDms: `${toFaaDms(lat, false)} ${toFaaDms(lon, true)}`,
     centerWxbrief: formatWxbriefDms(lat, lon),
     radius: String(notam.radius),
+    coa: String(exemptionNo),
     startDate: start.date,
     startTime: start.time,
     endDate: end.date,
@@ -78,6 +81,7 @@ export const buildBookmarkletPayload = (fields) => JSON.stringify({
   upper: fields.upper,
   center: fields.centerWxbrief,
   radius: fields.radius,
+  coa: fields.coa,
   startDate: fields.startDate,
   startTime: fields.startTime,
   endDate: fields.endDate,
@@ -107,6 +111,7 @@ put('Lower',after('lower'),d.lower);
 put('Upper',after('upper'),d.upper);
 put('Center Point',after('center point'),d.center);
 put('Radius',after('radius'),d.radius);
+put('COA Identifier',after('coa identifier'),d.coa);
 put('Start date',after('start date',0),d.startDate);
 put('Start time',after('start date',1),d.startTime);
 put('End date',after('end date',0),d.endDate);
