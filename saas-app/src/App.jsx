@@ -1,7 +1,8 @@
+// Build: 2026-04-20
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck, CalendarDays, Send, Cloud, Users, FlaskConical, Plane, Award, Wrench, FileText, Navigation, FileBarChart, Settings2, User, X, LogOut, AlertTriangle, Activity, Search, Sun, Moon, Menu, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { ShieldCheck, CalendarDays, Send, Cloud, Users, FlaskConical, Plane, Award, Wrench, FileText, Navigation, FileBarChart, Settings2, User, X, LogOut, AlertTriangle, Activity, Search, Sun, Moon, Menu, ChevronsLeft, ChevronsRight, Briefcase, Mail, Wifi, WifiOff } from 'lucide-react';
 import { signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import Dashboard from './components/Dashboard.jsx';
 import CustomersTab from './components/CustomersTab.jsx';
 import ProductsTab from './components/ProductsTab.jsx';
@@ -12,6 +13,8 @@ import MaintenanceTab from './components/MaintenanceTab.jsx';
 import ScheduleTab from './components/ScheduleTab.jsx';
 import DispatchTab from './components/DispatchTab.jsx';
 import SmartWeatherTab from './components/SmartWeatherTab.jsx';
+import SmartRouteTab from './components/SmartRouteTab.jsx';
+import WorkOrdersTab from './components/WorkOrdersTab.jsx';
 import FleetTab from './components/FleetTab.jsx';
 import FaaReportTab from './components/FaaReportTab.jsx';
 import SettingsTab from './components/SettingsTab.jsx';
@@ -21,13 +24,15 @@ import GlobalSearch from './components/GlobalSearch.jsx';
 import AuthPortal from './components/AuthPortal.jsx';
 import { findUserForPasswordReset, loginUser, registerUser, registerManager, resetPassword } from './services/authService.js';
 import { getOrCreateSubscription } from './services/subscriptionService.js';
-import { deleteTenantRecord, loadTenantDataset, upsertTenantRecord } from './services/tenantDataService.js';
+import { deleteTenantRecord, loadTenantDataset, onPendingChange, subscribeToCollection, upsertTenantRecord } from './services/tenantDataService.js';
 import { appId } from './utils/config';
 import { auth, db } from './firebase.js';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 
 const defaultLogState = {
   isEditing: false,
+  workOrderId: '',
+  workOrderIds: [],
   date: new Date().toLocaleDateString('en-CA'),
   startTime: '08:00',
   endTime: '10:00',
@@ -41,6 +46,7 @@ const defaultLogState = {
   targetPest: '',
   nozzleDesc: 'Atomizer Sprinklers',
   targetDistance: '',
+  swathWidth: '',
   pumpPressure: '',
   travelSpeed: '',
   speedUnit: 'mph',
@@ -54,7 +60,9 @@ const defaultLogState = {
   lonDMS: { d: '', m: '', s: '', dir: 'W' },
   coordinates: '',
   chemical: '',
+  chemicals: [],
   appRate: '',
+  dispatcherEmail: '',
   windSpeed: '',
   windDirection: 'N',
   temp: '',
@@ -108,6 +116,7 @@ const defaultProductState = {
   id: '',
   isEditing: false,
   name: '',
+  pesticideType: '',
   defaultRate: '',
   inventory: '',
   description: ''
@@ -176,6 +185,8 @@ function App() {
   ]);
   const [certifications, setCertifications] = useState([]);
   const [missionState, setMissionState] = useState(defaultLogState);
+  const [bulkMissionQueue, setBulkMissionQueue] = useState([]);
+  const [completionEmail, setCompletionEmail] = useState(null);
   const [notamState, setNotamState] = useState(defaultNotamState);
   const [customerState, setCustomerState] = useState(defaultCustomerState);
   const [productState, setProductState] = useState(defaultProductState);
@@ -185,6 +196,7 @@ function App() {
   const [showSearch, setShowSearch] = useState(false);
   const kmlRef = useRef(null);
   const overCapToastShownRef = useRef(false);
+  const missionSavingRef = useRef(false);
 
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('sprayops-theme') || 'dark';
@@ -224,7 +236,21 @@ function App() {
       { id: 'N-5678', model: 'DJI Agras T30', sprayRate: 32, sn: 'AG-302' }
     ]
   });
-  const isOnline = true;
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [pendingWrites, setPendingWrites] = useState(0);
+
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  useEffect(() => onPendingChange(setPendingWrites), []);
 
   const [workOrders, setWorkOrders] = useState([
     {
@@ -265,6 +291,7 @@ function App() {
   const [faaReports, setFaaReports] = useState([]);
   const [subscription, setSubscription] = useState(null);
   const [activityLog, setActivityLog] = useState([]);
+  const [teamMembers, setTeamMembers] = useState([]);
 
   const includedFleetSeats = Math.max(0, Number(subscription?.includedDrones ?? 2) || 2);
   const addonFleetSeats = Math.max(0, Number(subscription?.extraDrones ?? 0) || 0);
@@ -300,18 +327,19 @@ function App() {
     return customers.filter((c) => isTenantRecord(c) && (c.createdBy === uname));
   }, [customers, currentTenantId, customUser?.role, customUser?.username]);
 
-  const tenantProducts = useMemo(() => {
-    if (customUser?.role !== 'Dispatcher') return products.filter(isTenantRecord);
-    const uname = customUser?.username || '';
-    return products.filter((p) => isTenantRecord(p) && (p.createdBy === uname));
-  }, [products, currentTenantId, customUser?.role, customUser?.username]);
+  const tenantProducts = useMemo(() => products.filter(isTenantRecord), [products, currentTenantId]);
   const tenantCertifications = useMemo(() => certifications.filter(isTenantRecord), [certifications, currentTenantId]);
   const tenantWorkOrders = useMemo(() => workOrders.filter(isTenantRecord), [workOrders, currentTenantId]);
-  // Dispatchers only see work orders they created (+ legacy orders without createdBy)
+  // Dispatchers only see work orders they created; Pilots see orders assigned to them
   const dispatcherWorkOrders = useMemo(() => {
     if (customUser?.role !== 'Dispatcher') return tenantWorkOrders;
     const uname = customUser?.username || '';
     return tenantWorkOrders.filter((wo) => wo.createdBy === uname);
+  }, [tenantWorkOrders, customUser?.role, customUser?.username]);
+  const pilotWorkOrders = useMemo(() => {
+    if (customUser?.role !== 'Pilot') return tenantWorkOrders;
+    const uname = customUser?.username || '';
+    return tenantWorkOrders.filter((wo) => wo.assignedPilot === uname || !wo.assignedPilot);
   }, [tenantWorkOrders, customUser?.role, customUser?.username]);
   const tenantMaintenanceRecords = useMemo(() => maintenanceRecords.filter(isTenantRecord), [maintenanceRecords, currentTenantId]);
   const tenantEquipmentList = useMemo(() => equipmentList.filter(isTenantRecord), [equipmentList, currentTenantId]);
@@ -339,6 +367,91 @@ function App() {
       });
       return [...otherTenants, ...stamped];
     });
+  };
+
+  // Work orders whose status is stuck (not Completed) despite an existing mission log for them —
+  // matched by workOrderId when available, otherwise by customer+date, falling back to acres
+  // proximity or a unique customer-name match (legacy logs may predate workOrderId linking).
+  const staleCompletionCandidates = useMemo(() => {
+    const woAcres = (wo) => parseFloat(wo.acres) || 0;
+    const logAcres = (log) => parseFloat(log.treatedAcreage) || parseFloat(log.totalAcreage) || 0;
+    const candidates = [];
+    tenantWorkOrders.forEach((wo) => {
+      if (wo.status === 'Completed') return;
+      const exact = tenantLogs.find((log) =>
+        (log.workOrderId && log.workOrderId === wo.id) ||
+        (Array.isArray(log.workOrderIds) && log.workOrderIds.includes(wo.id))
+      );
+      if (exact) {
+        candidates.push({ workOrder: wo, matchedLog: exact, matchType: 'exact' });
+        return;
+      }
+      const woCustomer = (wo.customer || '').trim().toLowerCase();
+      if (!woCustomer) return;
+      const customerMatches = tenantLogs.filter((log) => (log.customer || '').trim().toLowerCase() === woCustomer);
+      if (customerMatches.length === 0) return;
+
+      const dateMatches = customerMatches.filter((log) => log.date === wo.date);
+      if (dateMatches.length === 1) {
+        candidates.push({ workOrder: wo, matchedLog: dateMatches[0], matchType: 'name + date' });
+        return;
+      }
+      // Same customer + same date matched more than one log (e.g. multiple fields) — use acres to disambiguate.
+      const pool = dateMatches.length > 1 ? dateMatches : customerMatches;
+      if (pool.length === 1) {
+        candidates.push({ workOrder: wo, matchedLog: pool[0], matchType: dateMatches.length === 1 ? 'name + date' : 'name-only' });
+        return;
+      }
+      const targetAcres = woAcres(wo);
+      if (targetAcres > 0) {
+        const withDiff = pool.map((log) => ({ log, diff: Math.abs(logAcres(log) - targetAcres) }));
+        withDiff.sort((a, b) => a.diff - b.diff);
+        const closest = withDiff[0];
+        // Only trust this if it's a close, unambiguous acreage match (within 10% or 2 acres).
+        const tolerance = Math.max(2, targetAcres * 0.1);
+        const isUnique = withDiff.length === 1 || withDiff[1].diff - closest.diff > 0.5;
+        if (closest.diff <= tolerance && isUnique) {
+          candidates.push({ workOrder: wo, matchedLog: closest.log, matchType: 'acres match' });
+        }
+      }
+    });
+    return candidates;
+  }, [tenantWorkOrders, tenantLogs]);
+
+  const applyStaleCompletionFixes = (workOrderIds) => {
+    if (!workOrderIds || workOrderIds.length === 0) return;
+    const idSet = new Set(workOrderIds);
+    setTenantWorkOrders((prev) => prev.map((w) => (idSet.has(w.id) ? { ...w, status: 'Completed' } : w)));
+    notify(`Updated ${idSet.size} work order${idSet.size === 1 ? '' : 's'} to Completed.`, 'success');
+  };
+
+  // Mission logs where a renamed drone's old (now-orphaned) N-number is still sitting alongside
+  // its current N-number — safe to drop the orphaned one since a valid replacement is present.
+  const staleAircraftIdCandidates = useMemo(() => {
+    const validIds = new Set((company.fleet || []).map((d) => d.id));
+    const candidates = [];
+    tenantLogs.forEach((log) => {
+      if (!Array.isArray(log.selectedAircraft) || log.selectedAircraft.length < 2) return;
+      const orphanedIds = log.selectedAircraft.filter((id) => !validIds.has(id));
+      const validSelectedIds = log.selectedAircraft.filter((id) => validIds.has(id));
+      if (orphanedIds.length > 0 && validSelectedIds.length > 0) {
+        candidates.push({ log, orphanedIds, validSelectedIds });
+      }
+    });
+    return candidates;
+  }, [tenantLogs, company.fleet]);
+
+  const applyAircraftIdCleanup = (logIds) => {
+    if (!logIds || logIds.length === 0) return;
+    const idSet = new Set(logIds);
+    const validIds = new Set((company.fleet || []).map((d) => d.id));
+    setLogs((prev) => prev.map((l) => {
+      if (!idSet.has(l.id)) return l;
+      const cleaned = { ...l, selectedAircraft: (l.selectedAircraft || []).filter((a) => validIds.has(a)) };
+      persistRecord('flight_logs', cleaned);
+      return cleaned;
+    }));
+    notify(`Removed orphaned aircraft IDs from ${idSet.size} mission log${idSet.size === 1 ? '' : 's'}.`, 'success');
   };
 
   const setTenantMaintenanceRecords = (updater) => {
@@ -402,7 +515,7 @@ function App() {
     });
   };
 
-  const logActivity = (action, detail) => {
+  const logActivity = (action, detail, { collection, recordId, snapshot } = {}) => {
     const entry = {
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       tenantId: currentTenantId,
@@ -411,6 +524,11 @@ function App() {
       username: customUser?.username || customUser?.email || '',
       uid: customUser?.uid || customUser?.id || '',
       timestamp: new Date().toISOString(),
+      // revert metadata (optional)
+      collection: collection || null,
+      recordId: recordId || null,
+      snapshot: snapshot || null,
+      revertable: !!(collection && recordId),
     };
     setActivityLog((prev) => [entry, ...prev]);
     upsertTenantRecord('activity_log', entry).catch(() => {});
@@ -419,6 +537,9 @@ function App() {
   useEffect(() => {
     if (!customUser || !currentTenantId) return;
     let cancelled = false;
+    let unsubWorkOrders = null;
+    let unsubProducts = null;
+    let unsubCustomers = null;
 
     const load = async () => {
       try {
@@ -437,14 +558,62 @@ function App() {
 
         setLogs(data.flight_logs);
         setNotams(data.notam_logs);
-        setCustomers(data.customers.length ? data.customers : customers);
-        setProducts(data.products.length ? data.products : products);
         setCertifications(data.certifications);
         setWorkOrders(data.work_orders.length ? data.work_orders : workOrders);
         setMaintenanceRecords(data.maintenance_records.length ? data.maintenance_records : maintenanceRecords);
         setEquipmentList(data.equipment.length ? data.equipment : equipmentList);
         setFaaReports(data.faa_reports);
         setActivityLog(data.activity_log || []);
+
+        // Real-time listener for work orders — keeps all users in sync
+        unsubWorkOrders = subscribeToCollection('work_orders', currentTenantId, (records) => {
+          if (cancelled) return;
+          setWorkOrders((prev) => {
+            const otherTenants = prev.filter((item) => {
+              const tid = String(item?.tenantId || item?.companyName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
+              return tid !== currentTenantId;
+            });
+            return [...otherTenants, ...records];
+          });
+        });
+
+        // Real-time listener for products — new items appear for all users instantly
+        unsubProducts = subscribeToCollection('products', currentTenantId, (records) => {
+          if (cancelled) return;
+          setProducts((prev) => {
+            const otherTenants = prev.filter((item) => {
+              const tid = String(item?.tenantId || item?.companyName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
+              return tid !== currentTenantId;
+            });
+            return [...otherTenants, ...(records.length ? records : prev.filter((i) => {
+              const tid = String(i?.tenantId || i?.companyName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
+              return tid === currentTenantId;
+            }))];
+          });
+        });
+
+        // Real-time listener for customers
+        unsubCustomers = subscribeToCollection('customers', currentTenantId, (records) => {
+          if (cancelled) return;
+          setCustomers((prev) => {
+            const otherTenants = prev.filter((item) => {
+              const tid = String(item?.tenantId || item?.companyName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
+              return tid !== currentTenantId;
+            });
+            return [...otherTenants, ...(records.length ? records : prev.filter((i) => {
+              const tid = String(i?.tenantId || i?.companyName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
+              return tid === currentTenantId;
+            }))];
+          });
+        });
+
+        // Load team members roster for pilot assignment
+        const usersRef = collection(db, 'artifacts', appId, 'public', 'data', 'saas_users');
+        const q = query(usersRef, where('tenantId', '==', currentTenantId));
+        const snap = await getDocs(q);
+        if (!cancelled) {
+          setTeamMembers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }
       } catch (err) {
         if (!cancelled) notify(`Tenant data load failed: ${err.message}`, 'error');
       }
@@ -453,6 +622,9 @@ function App() {
     load();
     return () => {
       cancelled = true;
+      if (unsubWorkOrders) unsubWorkOrders();
+      if (unsubProducts) unsubProducts();
+      if (unsubCustomers) unsubCustomers();
     };
   // Intentionally load per tenant session; default seeds are used only when Firestore has no data yet.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -496,40 +668,6 @@ function App() {
     }
   }, [customUser?.role, isFleetOverCapacity, currentFleetCount, allowedFleetSeats]);
 
-  // --- Session idle lock: lock screen after 15 minutes, full logout after 30 ---
-  const [isLocked, setIsLocked] = useState(false);
-  const [lockPassword, setLockPassword] = useState('');
-  useEffect(() => {
-    if (!customUser) return;
-    const LOCK_MS = 15 * 60 * 1000;
-    const LOGOUT_MS = 30 * 60 * 1000;
-    let lockTimer, logoutTimer;
-    const resetTimer = () => {
-      clearTimeout(lockTimer);
-      clearTimeout(logoutTimer);
-      lockTimer = setTimeout(() => {
-        setIsLocked(true);
-      }, LOCK_MS);
-      logoutTimer = setTimeout(() => {
-        setCustomUser(null);
-        setIsLocked(false);
-        setAuthForm({ companyName: '', email: '', password: '', role: 'Pilot', inviteCode: '' });
-        setAuthMode('login');
-        signOut(auth).catch(() => {});
-        notify('Session expired due to inactivity.', 'error');
-      }, LOGOUT_MS);
-    };
-    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach((e) => window.addEventListener(e, resetTimer, { passive: true }));
-    resetTimer();
-    return () => {
-      clearTimeout(lockTimer);
-      clearTimeout(logoutTimer);
-      events.forEach((e) => window.removeEventListener(e, resetTimer));
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customUser?.id]);
-
   // --- Trial expiration enforcement ---
   const trialExpired = useMemo(() => {
     if (!subscription) return false;
@@ -542,12 +680,13 @@ function App() {
     return false;
   }, [subscription]);
 
-  const handleLogin = async (e) => {
+  const handleLogin = async (e, overrideCreds) => {
     e.preventDefault();
     try {
-      const found = await loginUser(authForm);
+      const found = await loginUser(overrideCreds || authForm);
       if (found) {
-        const enteredCompany = normalizeCompanyKey(authForm.companyName);
+        const usedForm = overrideCreds || authForm;
+        const enteredCompany = normalizeCompanyKey(usedForm.companyName);
         const profileCompany = normalizeCompanyKey(found.companyName);
         if (enteredCompany && profileCompany && enteredCompany !== profileCompany) {
           await signOut(auth);
@@ -634,44 +773,110 @@ function App() {
   };
 
   const handleAddCustomer = (customerData) => {
-    const newCustomer = stampTenant({ ...customerData, id: `c-${Date.now()}` });
+    const uname = customUser?.username || '';
+    const newCustomer = stampTenant({ ...customerData, id: `c-${Date.now()}`, createdBy: uname });
     setCustomers((prev) => [...prev, newCustomer]);
     persistRecord('customers', newCustomer);
     return newCustomer;
   };
 
   const handleAddProduct = (productData) => {
-    const newProduct = stampTenant({ ...productData, id: `p-${Date.now()}` });
+    const uname = customUser?.username || '';
+    const newProduct = stampTenant({ ...productData, id: `p-${Date.now()}`, createdBy: uname });
     setProducts((prev) => [...prev, newProduct]);
     persistRecord('products', newProduct);
     return newProduct;
   };
 
-  const handleLogMission = (job) => {
+  const handleLogMission = (jobOrJobs, sharedSettings = {}) => {
     setActiveTab('log');
+    const jobs = Array.isArray(jobOrJobs) ? jobOrJobs : [jobOrJobs];
+    const job = jobs[0];
+    const isMerged = jobs.length > 1;
+    const sourceFields = jobs.flatMap((item) => (
+      Array.isArray(item.fields) && item.fields.length > 0
+        ? item.fields.map((field, index) => ({ ...field, id: field.id || field._fid || `${item.id}-field-${index + 1}`, name: field.name || `${item.title || item.customer || 'Field'} ${index + 1}` }))
+        : [{ id: `${item.id}-field-1`, name: item.locationName || item.title || item.customer || 'Field', acres: item.acres, kmlData: item.kmlData, kmlFileName: item.kmlFileName, finalLat: item.finalLat || item.latDec, finalLon: item.finalLon || item.lonDec }]
+    ));
+    const mappedFields = sourceFields.filter((field) => field.kmlData || (field.finalLat && field.finalLon) || (field.latDec && field.lonDec));
+    const centeredFields = mappedFields.filter((field) => !Number.isNaN(parseFloat(field.finalLat || field.latDec)) && !Number.isNaN(parseFloat(field.finalLon || field.lonDec)));
+    const combinedLat = centeredFields.length ? centeredFields.reduce((sum, field) => sum + parseFloat(field.finalLat || field.latDec), 0) / centeredFields.length : (job.latDec || job.finalLat || '');
+    const combinedLon = centeredFields.length ? centeredFields.reduce((sum, field) => sum + parseFloat(field.finalLon || field.lonDec), 0) / centeredFields.length : (job.lonDec || job.finalLon || '');
+    const combinedKml = mappedFields.map((field) => field.kmlData).filter(Boolean).join('\n');
+    const firstProduct = Array.isArray(job.products)
+      ? (job.products.find((p) => p && p.trim()) || '')
+      : (job.chemical || '');
+    const combinedAcres = sourceFields.reduce((sum, field) => sum + (parseFloat(field.acres) || 0), 0) || jobs.reduce((sum, item) => sum + (parseFloat(item.acres) || 0), 0);
+    const combinedTitle = jobs.map((j) => j.title || j.customer).filter(Boolean).join(' + ');
     setMissionState({
       ...defaultLogState,
+      ...sharedSettings,
       isEditing: true,
+      id: `log-${Date.now()}`,
+      workOrderId: job.id || '',
+      workOrderIds: jobs.map((j) => j.id).filter(Boolean),
+      sourceFieldIds: mappedFields.map((field) => field.id).filter(Boolean),
+      isFieldLog: !!job.isFieldLog,
+      activeSourceFieldId: job.isFieldLog ? (mappedFields[0]?.id || '') : 'all',
       date: job.date || new Date().toISOString().slice(0, 10),
       customer: job.customer || '',
-      locationName: job.title || job.customer || '',
-      totalAcreage: job.acres || '',
-      treatedAcreage: job.acres || '',
-      chemical: job.chemical || '',
-      appRate: job.appRate || '',
-      selectedAircraft: job.selectedAircraft || [],
-      kmlData: job.kmlData || null,
-      kmlFileName: job.kmlFileName || '',
+      locationName: isMerged ? combinedTitle : (job.title || job.customer || ''),
+      combinedLocationName: isMerged ? combinedTitle : (job.title || job.customer || ''),
+      totalAcreage: (isMerged ? combinedAcres : parseFloat(job.acres)) || job.acres || '',
+      treatedAcreage: (isMerged ? combinedAcres : parseFloat(job.acres)) || job.acres || '',
+      combinedAcreage: (isMerged ? combinedAcres : parseFloat(job.acres)) || job.acres || '',
+      chemical: sharedSettings.chemical || firstProduct,
+      chemicals: sharedSettings.chemicals || (Array.isArray(job.products) ? job.products.filter(Boolean) : (job.chemical ? [job.chemical] : [])),
+      appRate: sharedSettings.appRate || job.appRate || '',
+      selectedAircraft: sharedSettings.selectedAircraft || job.selectedAircraft || [],
+      sourceFields: mappedFields,
+      kmlData: combinedKml || job.kmlData || null,
+      kmlFileName: mappedFields.length > 1 ? `${mappedFields.length} field boundaries` : (job.kmlFileName || ''),
+      combinedKmlData: combinedKml || job.kmlData || null,
+      combinedKmlFileName: mappedFields.length > 1 ? `${mappedFields.length} field boundaries` : (job.kmlFileName || ''),
       coordType: job.coordType || 'Decimal',
-      latDec: job.latDec || job.finalLat || '',
-      lonDec: job.lonDec || job.finalLon || '',
-      latDecDir: job.latDecDir || 'N',
-      lonDecDir: job.lonDecDir || 'W',
+      latDec: combinedLat === '' ? '' : Math.abs(combinedLat).toFixed(6),
+      lonDec: combinedLon === '' ? '' : Math.abs(combinedLon).toFixed(6),
+      combinedLat: combinedLat === '' ? '' : Math.abs(combinedLat).toFixed(6),
+      combinedLon: combinedLon === '' ? '' : Math.abs(combinedLon).toFixed(6),
+      combinedLatDir: combinedLat < 0 ? 'S' : (job.latDecDir || 'N'),
+      combinedLonDir: combinedLon < 0 ? 'W' : (job.lonDecDir || 'W'),
+      latDecDir: combinedLat < 0 ? 'S' : (job.latDecDir || 'N'),
+      lonDecDir: combinedLon < 0 ? 'W' : (job.lonDecDir || 'W'),
       latDMS: job.latDMS || { d: '', m: '', s: '', dir: 'N' },
       lonDMS: job.lonDMS || { d: '', m: '', s: '', dir: 'W' },
       flightTimeValue: job.estHoursMin || '',
       flightTimeUnit: 'Hours',
+      dispatcherEmail: job.dispatcherEmail || '',
     });
+    if (isMerged) notify(`Merged ${jobs.length} work orders into one mission log (${combinedAcres.toFixed(2)} AC total).`, 'success');
+  };
+
+  const startBulkMissionQueue = (jobs) => {
+    if (!Array.isArray(jobs) || jobs.length === 0) return;
+    setBulkMissionQueue(jobs.slice(1));
+    handleLogMission(jobs[0]);
+  };
+
+  const startFieldMissionQueue = (workOrder) => {
+    const fields = Array.isArray(workOrder?.fields) ? workOrder.fields : [];
+    if (fields.length === 0) return handleLogMission(workOrder);
+    const fieldJobs = fields.map((field, index) => ({
+      ...workOrder,
+      title: field.name || `${workOrder.title || workOrder.customer || 'Field'} ${index + 1}`,
+      acres: field.acres ?? '',
+      fields: [{ ...field, id: field.id || field._fid || `${workOrder.id}-field-${index + 1}` }],
+      isFieldLog: true,
+      kmlData: field.kmlData || workOrder.kmlData || null,
+      kmlFileName: field.kmlFileName || workOrder.kmlFileName || '',
+      finalLat: field.finalLat || field.latDec || workOrder.finalLat || workOrder.latDec || '',
+      finalLon: field.finalLon || field.lonDec || workOrder.finalLon || workOrder.lonDec || '',
+      latDec: field.latDec || field.finalLat || workOrder.latDec || workOrder.finalLat || '',
+      lonDec: field.lonDec || field.finalLon || workOrder.lonDec || workOrder.finalLon || '',
+      chemical: field.chemical || workOrder.chemical || '',
+      appRate: field.appRate || workOrder.appRate || '',
+    }));
+    startBulkMissionQueue(fieldJobs);
   };
 
   const handleKmlUpload = (e) => {
@@ -727,11 +932,28 @@ function App() {
       faa_reports: 'faa_reports',
     };
 
+    // Capture record snapshot before deleting so it can be reverted
+    const snapshotLookup = {
+      flight_logs: logs,
+      notam_logs: notams,
+      customers,
+      products,
+      certifications,
+      maintenance_records: maintenanceRecords,
+      equipment: equipmentList,
+      faa_reports: faaReports,
+    };
+    const snapshot = (snapshotLookup[collection] || []).find((r) => r.id === id) || null;
+
     if (collectionMap[collection]) {
       deleteTenantRecord(collectionMap[collection], id).catch((err) => {
         notify(`Delete sync failed for ${collection}: ${err.message}`, 'error');
       });
-      logActivity('delete', `Deleted ${collection.replace(/_/g, ' ')} record ${id}`);
+      logActivity('delete', `Deleted ${collection.replace(/_/g, ' ')} record`, {
+        collection,
+        recordId: id,
+        snapshot,
+      });
     }
 
     if (collection === 'flight_logs') {
@@ -760,8 +982,99 @@ function App() {
     }
   };
 
-  const handleMissionSubmit = (e, newCustData, newProdData) => {
+  const handleRevert = (event) => {
+    const { action, collection, recordId, snapshot } = event;
+    if (!collection || !recordId) return;
+
+    // Map collection → state setter (upsert: replace if exists, else prepend)
+    const upsertState = (col, rec) => {
+      const replacer = (prev) => {
+        const idx = prev.findIndex((r) => r.id === rec.id);
+        if (idx !== -1) { const next = [...prev]; next[idx] = rec; return next; }
+        return [rec, ...prev];
+      };
+      if (col === 'flight_logs') setLogs(replacer);
+      else if (col === 'notam_logs') setNotams(replacer);
+      else if (col === 'customers') setCustomers(replacer);
+      else if (col === 'products') setProducts(replacer);
+      else if (col === 'certifications') setCertifications(replacer);
+      else if (col === 'maintenance_records') setMaintenanceRecords(replacer);
+      else if (col === 'equipment') setEquipmentList(replacer);
+      else if (col === 'faa_reports') setFaaReports(replacer);
+      else if (col === 'work_orders') setWorkOrders(replacer);
+    };
+
+    const removeFromState = (col, id) => {
+      const filter = (prev) => prev.filter((r) => r.id !== id);
+      if (col === 'flight_logs') setLogs(filter);
+      else if (col === 'notam_logs') setNotams(filter);
+      else if (col === 'customers') setCustomers(filter);
+      else if (col === 'products') setProducts(filter);
+      else if (col === 'certifications') setCertifications(filter);
+      else if (col === 'maintenance_records') setMaintenanceRecords(filter);
+      else if (col === 'equipment') setEquipmentList(filter);
+      else if (col === 'faa_reports') setFaaReports(filter);
+      else if (col === 'work_orders') setWorkOrders(filter);
+    };
+
+    if (action === 'delete' && snapshot) {
+      // Restore the deleted record
+      upsertState(collection, snapshot);
+      persistRecord(collection, snapshot);
+      logActivity('revert', `Restored deleted ${collection.replace(/_/g, ' ')} record`);
+      notify('Record restored successfully.', 'success');
+    } else if (action === 'create') {
+      // Undo the create — remove the record
+      removeFromState(collection, recordId);
+      deleteTenantRecord(collection, recordId).catch(() => {});
+      logActivity('revert', `Undid creation of ${collection.replace(/_/g, ' ')} record`);
+      notify('Create action undone.', 'success');
+    } else if (action === 'update' && snapshot) {
+      // Restore pre-update state
+      upsertState(collection, snapshot);
+      persistRecord(collection, snapshot);
+      logActivity('revert', `Reverted ${collection.replace(/_/g, ' ')} record to previous state`);
+      notify('Record reverted to previous state.', 'success');
+    } else {
+      notify('Cannot revert this action — no snapshot available.', 'error');
+    }
+    // Mark the activity log entry as reverted
+    setActivityLog((prev) => prev.map((e) => e.id === event.id ? { ...e, reverted: true } : e));
+  };
+
+  const handleSmartRouteComplete = (job) => {
+    const gpa = parseFloat(job.appRate) || 2;
+    const acres = parseFloat(job.acres) || 0;
+    const gallons = (gpa * acres).toFixed(2);
+    setCompletionEmail({
+      workOrderId: job.id,
+      to: job.dispatcherEmail || '',
+      customer: job.customer || '',
+      location: job.locationName || job.title || '',
+      date: job.date || new Date().toISOString().slice(0, 10),
+      pilot: customUser?.username || '',
+      chemical: job.chemical || job.product || '',
+      chemRate: 0,
+      ozApplied: null,
+      fieldArea: acres,
+      treatedAcreage: acres,
+      gallons,
+      gpa,
+      // editable copies
+      editFieldArea: String(acres),
+      editTreatedAcres: String(acres),
+      editGallons: gallons,
+      completedTime: '',
+    });
+  };
+
+  const handleMissionSubmit = (e, newCustData, newProdData, sendEmail = false) => {
     if (e && e.preventDefault) e.preventDefault();
+
+    // Guard against double-submission (e.g., double-click or onCancel race)
+    if (missionSavingRef.current) return;
+    missionSavingRef.current = true;
+    window.setTimeout(() => { missionSavingRef.current = false; }, 1500);
 
     let c = missionState.customer;
     if (newCustData && newCustData.name) {
@@ -769,11 +1082,14 @@ function App() {
       setCustomers((prev) => [...prev, stampTenant({ ...newCustData, id: `c-${Date.now()}`, timestamp: new Date().toISOString() })]);
     }
 
-    let p = missionState.chemical;
+    let chemicals = Array.isArray(missionState.chemicals) && missionState.chemicals.length > 0
+      ? missionState.chemicals
+      : (missionState.chemical ? [missionState.chemical] : []);
     if (newProdData && newProdData.name) {
-      p = newProdData.name;
+      chemicals = [...new Set([...chemicals, newProdData.name])];
       setProducts((prev) => [...prev, stampTenant({ ...newProdData, id: `p-${Date.now()}`, timestamp: new Date().toISOString() })]);
     }
+    const p = chemicals.join(', ');
 
     let finalCrop = missionState.whatWasTreated;
     if (missionState.whatWasTreated === 'ADD_NEW') {
@@ -782,17 +1098,17 @@ function App() {
 
     // Deduct product inventory by chemical rate only: oz/ac * acres (independent of GPA).
     const treatedAcres = parseFloat(missionState.treatedAcreage) || parseFloat(missionState.totalAcreage) || 0;
-    if (p && treatedAcres > 0) {
-      const prodDoc = tenantProducts.find((prod) => prod.name === p);
-      if (prodDoc && prodDoc.id) {
+    let chemRateOzPerAc = 0;
+    if (chemicals.length > 0 && treatedAcres > 0) {
+      const inventoryUpdates = new Map();
+      chemicals.forEach((chemical) => {
+        const prodDoc = tenantProducts.find((prod) => prod.name === chemical);
+        if (!prodDoc?.id) return;
         const rateOzPerAc = parseFloat(prodDoc.defaultRate) || 0;
-        if (rateOzPerAc > 0) {
-          const usedGallons = (rateOzPerAc * treatedAcres) / 128;
-          const currentInv = parseFloat(prodDoc.inventory) || 0;
-          const newInv = Math.max(0, currentInv - usedGallons);
-          setProducts((prev) => prev.map((prod) => (prod.id === prodDoc.id ? { ...prod, inventory: newInv.toFixed(2) } : prod)));
-        }
-      }
+        if (!chemRateOzPerAc) chemRateOzPerAc = rateOzPerAc;
+        if (rateOzPerAc > 0) inventoryUpdates.set(prodDoc.id, Math.max(0, (parseFloat(prodDoc.inventory) || 0) - ((rateOzPerAc * treatedAcres) / 128)));
+      });
+      if (inventoryUpdates.size > 0) setProducts((prev) => prev.map((prod) => inventoryUpdates.has(prod.id) ? { ...prod, inventory: inventoryUpdates.get(prod.id).toFixed(2) } : prod));
     }
 
     // Compute flight time in minutes
@@ -818,31 +1134,262 @@ function App() {
       finalLon: lon,
       whatWasTreated: finalCrop,
       customer: c,
-      chemical: p
+      chemical: p,
+      chemicals,
     };
+
+    const fieldLogGroups = Array.isArray(missionState.fieldLogGroups) ? missionState.fieldLogGroups : [];
+    if (fieldLogGroups.length > 0) {
+      if (fieldLogGroups.some((group) => !group.date || !group.startTime)) {
+        notify('Each sub log requires a date and start time.', 'error');
+        return;
+      }
+      const entries = fieldLogGroups.map((group, index) => {
+        const [startHour, startMinute] = group.startTime.split(':').map(Number);
+        const [endHour, endMinute] = (group.endTime || group.startTime).split(':').map(Number);
+        let minutes = ((endHour * 60 + endMinute) - (startHour * 60 + startMinute) + 1440) % 1440;
+        if (minutes === 0 && group.endTime) minutes = 1440;
+        const lat = parseFloat(group.latDec) * (group.latDecDir === 'S' ? -1 : 1);
+        const lon = parseFloat(group.lonDec) * (group.lonDecDir === 'W' ? -1 : 1);
+        return {
+          ...finalState,
+          id: `log-${Date.now()}-${index}`,
+          date: group.date,
+          startTime: group.startTime,
+          endTime: group.endTime || group.startTime,
+          flightTimeMinutes: minutes,
+          flightTimeValue: (minutes / 60).toFixed(1),
+          flightTimeUnit: 'Hours',
+          locationName: group.fieldName,
+          totalAcreage: group.acres,
+          treatedAcreage: group.acres,
+          kmlData: group.kmlData,
+          kmlFileName: `${group.fieldName} boundaries`,
+          sourceFieldIds: group.fieldIds,
+          isFieldLog: true,
+          latDec: group.latDec,
+          lonDec: group.lonDec,
+          latDecDir: group.latDecDir,
+          lonDecDir: group.lonDecDir,
+          finalLat: lat,
+          finalLon: lon,
+          coordinates: `${lat}, ${lon}`,
+          windSpeed: group.windSpeed,
+          windDirection: group.windDirection,
+          temp: group.temp,
+          tempUnit: group.tempUnit,
+          humidity: group.humidity,
+        };
+      });
+      setLogs((prev) => [...entries, ...prev]);
+      entries.forEach((entry) => persistRecord('flight_logs', entry));
+      const allNewFieldIds = new Set(entries.flatMap((entry) => entry.sourceFieldIds || []));
+      const completedWorkOrderIds = (missionState.workOrderIds || []).filter((workOrderId) => {
+        const workOrder = tenantWorkOrders.find((item) => item.id === workOrderId);
+        const allFieldIds = (workOrder?.fields || []).map((field) => field.id || field._fid).filter(Boolean);
+        const priorFieldIds = logs.filter((log) => log.workOrderId === workOrderId).flatMap((log) => log.sourceFieldIds || []);
+        return allFieldIds.length === 0 || allFieldIds.every((id) => allNewFieldIds.has(id) || priorFieldIds.includes(id));
+      });
+      if (completedWorkOrderIds.length > 0) {
+        const idSet = new Set(completedWorkOrderIds);
+        setTenantWorkOrders((prev) => prev.map((workOrder) => idSet.has(workOrder.id) ? { ...workOrder, status: 'Completed' } : workOrder));
+      }
+      setMissionState(defaultLogState);
+      notify(`Saved ${entries.length} complete field log${entries.length === 1 ? '' : 's'}.`, 'success');
+      logActivity('create', `Logged ${entries.length} field mission${entries.length === 1 ? '' : 's'}`, { collection: 'flight_logs' });
+      return;
+    }
 
     if (!finalState.date || !finalState.startTime) {
       notify('Date and start time are required.', 'error');
       return;
     }
 
-    if (missionState.id) {
-      // Update existing log
-      const updated = { ...finalState, id: missionState.id };
-      setLogs((prev) => prev.map((l) => l.id === missionState.id ? updated : l));
-      persistRecord('flight_logs', updated);
-      setMissionState(defaultLogState);
-      notify('Flight log updated.', 'success');
-      logActivity('update', `Flight updated: ${c || 'Unknown'} at ${finalState.locationName || 'Unknown'} (${finalState.treatedAcreage || 0} ac)`);
-    } else {
-      // Create new log
-      const newLog = { ...finalState, id: `log-${Date.now()}` };
-      setLogs((prev) => [newLog, ...prev]);
-      persistRecord('flight_logs', newLog);
-      setMissionState(defaultLogState);
-      notify('Flight logged successfully.', 'success');
-      logActivity('create', `Flight logged: ${c || 'Unknown'} at ${finalState.locationName || 'Unknown'} (${finalState.treatedAcreage || 0} ac)`);
+    // Save per-crop settings to localStorage for future auto-fill
+    if (finalCrop) {
+      const cropKey = `sprayops_crop_${finalCrop.toLowerCase().replace(/\s+/g, '_')}`;
+      const spraySettings = {
+        targetPest: missionState.targetPest,
+        nozzleDesc: missionState.nozzleDesc,
+        targetDistance: missionState.targetDistance,
+        swathWidth: missionState.swathWidth,
+        pumpPressure: missionState.pumpPressure,
+        travelSpeed: missionState.travelSpeed,
+        speedUnit: missionState.speedUnit,
+        driftPractices: missionState.driftPractices,
+      };
+      try {
+        localStorage.setItem(cropKey, JSON.stringify(spraySettings));
+        // Also save as last-used settings for auto-fill on next form open
+        localStorage.setItem('sprayops_last_spray_settings', JSON.stringify({ ...spraySettings, whatWasTreated: finalCrop }));
+        // Save custom crop to persistent list
+        if (missionState.whatWasTreated === 'ADD_NEW' && finalCrop) {
+          const existing = JSON.parse(localStorage.getItem('sprayops_custom_crops') || '[]');
+          if (!existing.includes(finalCrop)) {
+            localStorage.setItem('sprayops_custom_crops', JSON.stringify([...existing, finalCrop]));
+          }
+        }
+      } catch (_) {}
     }
+
+    // The log ID is always assigned when the form opens (handleLogMission or "Log Mission" button).
+    // Use the existing ID if editing a saved log, or the pre-assigned new-log ID.
+    const logId = missionState.id || `log-${Date.now()}`;
+    const logEntry = { ...finalState, id: logId };
+    // If missionState had an ID coming in, treat as update; otherwise it's a new create.
+    const isUpdate = !!missionState.id;
+    // Capture before-snapshot for revert
+    const beforeFlight = isUpdate ? (logs.find((l) => l.id === logId) || null) : null;
+
+    // Use functional updater so we always see current state — avoids stale closure duplicates.
+    // If the ID already exists in the array, update in-place; otherwise prepend as new.
+    setLogs((prev) => {
+      const idx = prev.findIndex((l) => l.id === logId);
+      if (idx !== -1) {
+        const next = [...prev];
+        next[idx] = logEntry;
+        return next;
+      }
+      return [logEntry, ...prev];
+    });
+
+    // Firestore upsert is idempotent — safe to call for both create and update
+    persistRecord('flight_logs', logEntry);
+
+    // Complete a multi-field work order only after every field has its own mission log.
+    const linkedWorkOrderIds = Array.isArray(missionState.workOrderIds) && missionState.workOrderIds.length > 0
+      ? missionState.workOrderIds
+      : (missionState.workOrderId ? [missionState.workOrderId] : []);
+    const completedWorkOrderIds = linkedWorkOrderIds.filter((workOrderId) => {
+      if (!missionState.isFieldLog) return true;
+      const workOrder = tenantWorkOrders.find((item) => item.id === workOrderId);
+      const fieldIds = (workOrder?.fields || []).map((field) => field.id || field._fid).filter(Boolean);
+      if (fieldIds.length === 0) return true;
+      const loggedFieldIds = new Set([
+        ...logs.filter((log) => log.workOrderId === workOrderId).flatMap((log) => log.sourceFieldIds || []),
+        ...(missionState.sourceFieldIds || []),
+      ]);
+      return fieldIds.every((fieldId) => loggedFieldIds.has(fieldId));
+    });
+    if (completedWorkOrderIds.length > 0) {
+      const idSet = new Set(completedWorkOrderIds);
+      setTenantWorkOrders((prev) => prev.map((w) => (idSet.has(w.id) ? { ...w, status: 'Completed' } : w)));
+    }
+
+    // Build email payload for both create and update
+    const emailPayload = (() => {
+      const fieldArea = parseFloat(finalState.totalAcreage) || parseFloat(finalState.treatedAcreage) || 0;
+      const treatedAcresEmail = parseFloat(finalState.treatedAcreage) || fieldArea;
+      const gallons = (parseFloat(finalState.appRate) || 0) * treatedAcresEmail;
+      const ozApplied = chemRateOzPerAc > 0 ? (chemRateOzPerAc * treatedAcresEmail).toFixed(2) : null;
+      return {
+        to: finalState.dispatcherEmail || '',
+        customer: c || 'Unknown',
+        location: finalState.locationName || '',
+        date: finalState.date || '',
+        pilot: customUser.username || '',
+        chemical: p || '',
+        chemRate: chemRateOzPerAc,
+        ozApplied,
+        fieldArea,
+        treatedAcreage: treatedAcresEmail,
+        gallons: gallons.toFixed(2),
+      };
+    })();
+
+    if (sendEmail) {
+      setCompletionEmail(emailPayload);
+    }
+
+    const nextQueuedJob = bulkMissionQueue[0];
+    if (nextQueuedJob) {
+      setBulkMissionQueue((queue) => queue.slice(1));
+      handleLogMission(nextQueuedJob, {
+        whatWasTreated: missionState.whatWasTreated,
+        customCrop: missionState.customCrop,
+        targetPest: missionState.targetPest,
+        nozzleDesc: missionState.nozzleDesc,
+        targetDistance: missionState.targetDistance,
+        swathWidth: missionState.swathWidth,
+        pumpPressure: missionState.pumpPressure,
+        travelSpeed: missionState.travelSpeed,
+        speedUnit: missionState.speedUnit,
+        driftPractices: missionState.driftPractices,
+        chemical: missionState.chemical,
+        chemicals: missionState.chemicals,
+        appRate: missionState.appRate,
+        selectedAircraft: missionState.selectedAircraft,
+        dispatcherEmail: missionState.dispatcherEmail,
+      });
+    } else {
+      setMissionState(defaultLogState);
+    }
+
+    if (isUpdate) {
+      notify('Flight log updated.', 'success');
+      logActivity('update', `Flight updated: ${c || 'Unknown'} at ${finalState.locationName || 'Unknown'} (${finalState.treatedAcreage || 0} ac)`, { collection: 'flight_logs', recordId: logId, snapshot: beforeFlight });
+    } else {
+      notify('Flight logged successfully.', 'success');
+      logActivity('create', `Flight logged: ${c || 'Unknown'} at ${finalState.locationName || 'Unknown'} (${finalState.treatedAcreage || 0} ac)`, { collection: 'flight_logs', recordId: logId });
+    }
+  };
+
+  // Quick multi-row entry for catching up on a backlog of flights after a busy stretch —
+  // skips the full form's weather/drift/coordinate detail and just records the essentials.
+  const handleBulkMissionSubmit = (rows) => {
+    const validRows = (rows || []).filter((r) => r.date && r.customer);
+    if (validRows.length === 0) {
+      notify('Add at least one row with a date and customer before saving.', 'error');
+      return;
+    }
+
+    const newEntries = [];
+    const linkedWorkOrderIds = [];
+
+    validRows.forEach((row, idx) => {
+      const acres = parseFloat(row.acres) || 0;
+      if (row.chemical && acres > 0) {
+        const prodDoc = tenantProducts.find((p) => p.name === row.chemical);
+        if (prodDoc && prodDoc.id) {
+          const rateOzPerAc = parseFloat(prodDoc.defaultRate) || 0;
+          if (rateOzPerAc > 0) {
+            const usedGallons = (rateOzPerAc * acres) / 128;
+            const currentInv = parseFloat(prodDoc.inventory) || 0;
+            const newInv = Math.max(0, currentInv - usedGallons);
+            setProducts((prev) => prev.map((p) => (p.id === prodDoc.id ? { ...p, inventory: newInv.toFixed(2) } : p)));
+          }
+        }
+      }
+      const entry = stampTenant({
+        id: `log-${Date.now()}-${idx}`,
+        picUsername: customUser.username,
+        date: row.date,
+        startTime: row.startTime || '08:00',
+        endTime: row.endTime || '10:00',
+        customer: row.customer,
+        locationName: row.locationName || row.customer,
+        chemical: row.chemical || '',
+        appRate: row.appRate || '',
+        totalAcreage: row.acres || '',
+        treatedAcreage: row.acres || '',
+        selectedAircraft: row.aircraftId ? [row.aircraftId] : [],
+        workOrderId: row.workOrderId || '',
+        bulkLogged: true,
+      });
+      newEntries.push(entry);
+      if (row.workOrderId) linkedWorkOrderIds.push(row.workOrderId);
+    });
+
+    setLogs((prev) => [...newEntries, ...prev]);
+    newEntries.forEach((entry) => persistRecord('flight_logs', entry));
+
+    if (linkedWorkOrderIds.length > 0) {
+      const idSet = new Set(linkedWorkOrderIds);
+      setTenantWorkOrders((prev) => prev.map((w) => (idSet.has(w.id) ? { ...w, status: 'Completed' } : w)));
+    }
+
+    notify(`Logged ${newEntries.length} mission${newEntries.length === 1 ? '' : 's'}.`, 'success');
+    logActivity('create', `Bulk-logged ${newEntries.length} flight${newEntries.length === 1 ? '' : 's'}`, { collection: 'flight_logs' });
   };
 
   const handleNotamSubmit = () => {
@@ -855,7 +1402,7 @@ function App() {
     persistRecord('notam_logs', newNotam);
     setNotamState(defaultNotamState);
     notify('NOTAM archived successfully.', 'success');
-    logActivity('create', `NOTAM ${notamState.notamNumber} archived`);
+    logActivity('create', `NOTAM ${notamState.notamNumber} archived`, { collection: 'notam_logs', recordId: newNotam.id });
   };
 
   const handleCustomerSubmit = () => {
@@ -864,17 +1411,20 @@ function App() {
       return;
     }
     const uname = customUser?.username || '';
+    const beforeCustomer = customerState.id ? (customers.find((c) => c.id === customerState.id) || null) : null;
+    let custId = customerState.id;
     if (customerState.id) {
       setCustomers((prev) => prev.map((item) => (item.id === customerState.id && isTenantRecord(item) ? stampTenant({ ...customerState, createdBy: item.createdBy }) : item)));
       persistRecord('customers', stampTenant({ ...customerState, createdBy: customerState.createdBy }));
     } else {
       const newCustomer = stampTenant({ ...customerState, id: `c-${Date.now()}`, createdBy: uname });
+      custId = newCustomer.id;
       setCustomers((prev) => [...prev, newCustomer]);
       persistRecord('customers', newCustomer);
     }
     setCustomerState(defaultCustomerState);
     notify('Customer saved.', 'success');
-    logActivity(customerState.id ? 'update' : 'create', `Customer ${customerState.name} ${customerState.id ? 'updated' : 'added'}`);
+    logActivity(customerState.id ? 'update' : 'create', `Customer ${customerState.name} ${customerState.id ? 'updated' : 'added'}`, { collection: 'customers', recordId: custId, snapshot: beforeCustomer });
   };
 
   const handleProductSubmit = () => {
@@ -883,17 +1433,20 @@ function App() {
       return;
     }
     const uname = customUser?.username || '';
+    const beforeProduct = productState.id ? (products.find((p) => p.id === productState.id) || null) : null;
+    let prodId = productState.id;
     if (productState.id) {
       setProducts((prev) => prev.map((item) => (item.id === productState.id && isTenantRecord(item) ? stampTenant({ ...productState, createdBy: item.createdBy }) : item)));
       persistRecord('products', stampTenant({ ...productState, createdBy: productState.createdBy }));
     } else {
       const newProduct = stampTenant({ ...productState, id: `p-${Date.now()}`, createdBy: uname });
+      prodId = newProduct.id;
       setProducts((prev) => [...prev, newProduct]);
       persistRecord('products', newProduct);
     }
     setProductState(defaultProductState);
     notify('Product saved.', 'success');
-    logActivity(productState.id ? 'update' : 'create', `Product ${productState.name} ${productState.id ? 'updated' : 'added'}`);
+    logActivity(productState.id ? 'update' : 'create', `Product ${productState.name} ${productState.id ? 'updated' : 'added'}`, { collection: 'products', recordId: prodId, snapshot: beforeProduct });
   };
 
   const handleCertSubmit = () => {
@@ -901,17 +1454,20 @@ function App() {
       notify('Certification type is required.', 'error');
       return;
     }
+    const beforeCert = certState.id ? (certifications.find((c) => c.id === certState.id) || null) : null;
+    let certId = certState.id;
     if (certState.id) {
       setCertifications((prev) => prev.map((item) => (item.id === certState.id && isTenantRecord(item) ? stampTenant(certState) : item)));
       persistRecord('certifications', stampTenant(certState));
     } else {
       const newCert = stampTenant({ ...certState, id: `cert-${Date.now()}` });
+      certId = newCert.id;
       setCertifications((prev) => [...prev, newCert]);
       persistRecord('certifications', newCert);
     }
     setCertState(defaultCertState);
     notify('Certification saved.', 'success');
-    logActivity(certState.id ? 'update' : 'create', `Certification ${certState.name} ${certState.id ? 'updated' : 'added'}`);
+    logActivity(certState.id ? 'update' : 'create', `Certification ${certState.name} ${certState.id ? 'updated' : 'added'}`, { collection: 'certifications', recordId: certId, snapshot: beforeCert });
   };
 
   const handleExportInvoices = () => {
@@ -979,6 +1535,31 @@ function App() {
     }
   };
 
+  // When an aircraft's N-number (id) is edited, propagate the change to every work order and
+  // mission log that referenced the old id — otherwise those records keep pointing at a dead id
+  // and re-selecting the aircraft in the log form just appends the new id alongside the stale one.
+  const renameAircraftReferences = (oldId, newId) => {
+    if (!oldId || !newId || oldId === newId) return;
+    const remap = (arr) => (Array.isArray(arr) ? [...new Set(arr.map((a) => (a === oldId ? newId : a)))] : arr);
+    let woCount = 0;
+    let logCount = 0;
+    setTenantWorkOrders((prev) => prev.map((w) => {
+      if (!Array.isArray(w.selectedAircraft) || !w.selectedAircraft.includes(oldId)) return w;
+      woCount += 1;
+      return { ...w, selectedAircraft: remap(w.selectedAircraft) };
+    }));
+    setLogs((prev) => prev.map((l) => {
+      if (!isTenantRecord(l) || !Array.isArray(l.selectedAircraft) || !l.selectedAircraft.includes(oldId)) return l;
+      logCount += 1;
+      const updated = { ...l, selectedAircraft: remap(l.selectedAircraft) };
+      persistRecord('flight_logs', updated);
+      return updated;
+    }));
+    if (woCount > 0 || logCount > 0) {
+      notify(`Updated aircraft ID on ${woCount} work order${woCount === 1 ? '' : 's'} and ${logCount} mission log${logCount === 1 ? '' : 's'}.`, 'success');
+    }
+  };
+
   const handleCompanySettingsSave = async (event) => {
     event?.preventDefault();
 
@@ -1039,7 +1620,8 @@ function App() {
   const tabs = [
     ...(userRole !== 'Dispatcher' ? [{ id: 'dashboard', icon: ShieldCheck, label: 'Dashboard' }] : []),
     ...(userRole !== 'Dispatcher' ? [{ id: 'schedule', icon: CalendarDays, label: 'Schedule' }] : [{ id: 'dispatch', icon: Send, label: 'My Orders' }]),
-    ...(userRole !== 'Dispatcher' ? [{ id: 'smart-weather', icon: Cloud, label: 'Smart Route' }] : []),
+    ...(userRole !== 'Dispatcher' ? [{ id: 'smart-route', icon: Navigation, label: 'Smart Route' }] : []),
+    { id: 'work-orders', icon: Briefcase, label: 'Work Order Archive' },
     { id: 'customers', icon: Users, label: 'Customers' },
     { id: 'products', icon: FlaskConical, label: 'Products' },
     ...(userRole !== 'Dispatcher' ? [
@@ -1097,35 +1679,6 @@ function App() {
           <h2 className="text-2xl font-black uppercase tracking-widest text-amber-400">Account Inactive</h2>
           <p className="text-sm text-slate-400 leading-relaxed">Your company&apos;s subscription is inactive. Contact your manager to restore access.</p>
           <button onClick={handleLogout} className="w-full py-3 px-6 rounded-2xl border border-slate-700 text-slate-400 font-black uppercase tracking-widest text-xs hover:border-red-500/50 hover:text-red-400 transition-colors" type="button">Sign Out</button>
-        </div>
-      </div>
-    );
-  }
-
-  if (isLocked) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-full w-full bg-[#020617] p-8">
-        <div className="bg-lightning-container"><div className="lightning-veins"></div></div>
-        <div className="glass-card border border-[#9cd33b]/30 p-10 rounded-3xl max-w-md w-full text-center space-y-6 shadow-[0_0_50px_rgba(156,211,59,0.1)] relative z-10">
-          <ShieldCheck size={48} className="mx-auto text-[#9cd33b]" />
-          <h2 className="text-xl font-black uppercase tracking-widest text-slate-200">Session Locked</h2>
-          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Idle for 15 minutes — enter password to resume</p>
-          <p className="text-sm text-[#9cd33b] font-black">{customUser?.email}</p>
-          <form onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await loginUser(customUser.email, lockPassword);
-              setIsLocked(false);
-              setLockPassword('');
-              notify('Session unlocked.', 'success');
-            } catch {
-              notify('Incorrect password.', 'error');
-            }
-          }}>
-            <input type="password" value={lockPassword} onChange={(e) => setLockPassword(e.target.value)} placeholder="Password" className="w-full bg-slate-950/50 border border-slate-800 p-4 rounded-2xl text-sm text-slate-200 outline-none focus:border-[#9cd33b]/50 transition-colors mb-4" autoFocus required />
-            <button type="submit" className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-[#9cd33b] to-[#8ac22a] text-[#020617] font-black uppercase tracking-widest text-sm">Unlock</button>
-          </form>
-          <button onClick={handleLogout} className="w-full py-3 px-6 rounded-2xl border border-slate-700 text-slate-400 font-black uppercase tracking-widest text-xs hover:border-red-500/50 hover:text-red-400 transition-colors" type="button">Sign Out Instead</button>
         </div>
       </div>
     );
@@ -1248,9 +1801,13 @@ function App() {
               </h1>
               <span className="text-[10px] font-['Orbitron'] text-[#9cd33b] font-black uppercase tracking-[0.3em] mt-1.5 drop-shadow-[0_0_10px_rgba(156,211,59,0.3)]">Spray Ops</span>
               {isOnline ? (
-                <span className="text-[8px] bg-[#9cd33b]/10 border border-[#9cd33b]/30 text-[#9cd33b] px-2.5 py-1 rounded-full font-black uppercase tracking-widest mt-3 flex items-center gap-1.5 shadow-[0_0_10px_rgba(156,211,59,0.1)]">Online</span>
+                <span className="text-[8px] bg-[#9cd33b]/10 border border-[#9cd33b]/30 text-[#9cd33b] px-2.5 py-1 rounded-full font-black uppercase tracking-widest mt-3 flex items-center gap-1.5 shadow-[0_0_10px_rgba(156,211,59,0.1)]">
+                  <Wifi size={9} /> {pendingWrites > 0 ? `Syncing ${pendingWrites}…` : 'Online'}
+                </span>
               ) : (
-                <span className="text-[8px] bg-amber-500/10 border border-amber-500/30 text-amber-500 px-2.5 py-1 rounded-full font-black uppercase tracking-widest mt-3 flex items-center gap-1.5">Caching</span>
+                <span className="text-[8px] bg-amber-500/10 border border-amber-500/30 text-amber-400 px-2.5 py-1 rounded-full font-black uppercase tracking-widest mt-3 flex items-center gap-1.5">
+                  <WifiOff size={9} /> Offline{pendingWrites > 0 ? ` · ${pendingWrites} queued` : ''}
+                </span>
               )}
               {customUser?.role === 'Manager' && (
                 <span
@@ -1282,20 +1839,40 @@ function App() {
           </button>
           {tabs.map((t) => {
             const Icon = t.icon;
+            // Badge: managers see unassigned count; pilots see newly assigned jobs
+            const workOrderBadge = t.id === 'work-orders'
+              ? (userRole === 'Manager'
+                  ? tenantWorkOrders.filter((wo) => !wo.assignedPilot && wo.status !== 'Completed').length
+                  : userRole === 'Pilot'
+                  ? pilotWorkOrders.filter((wo) => wo.status === 'Pending Dispatch' || wo.status === 'Scheduled').length
+                  : 0)
+              : 0;
             return (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => { setActiveTab(t.id); setShowProfileModal(false); }}
                 title={t.label}
-                className={`w-full flex items-center justify-center ${!sidebarCollapsed ? 'lg:justify-start' : ''} ${sidebarCollapsed ? 'p-2.5' : 'p-3.5'} rounded-2xl transition-all duration-300 min-w-0 group ${
+                className={`w-full flex items-center justify-center ${!sidebarCollapsed ? 'lg:justify-start' : ''} ${sidebarCollapsed ? 'p-2.5' : 'p-3.5'} rounded-2xl transition-all duration-300 min-w-0 group relative ${
                   activeTab === t.id
                     ? 'bg-gradient-to-r from-[#9cd33b] to-[#8ac22a] text-[#020617] shadow-[0_0_20px_rgba(156,211,59,0.3)] font-black'
                     : 'hover:bg-slate-800/50 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Icon size={18} className={`shrink-0 transition-transform duration-300 ${activeTab === t.id ? 'scale-110' : 'group-hover:scale-110'}`} />
+                <span className="relative shrink-0">
+                  <Icon size={18} className={`transition-transform duration-300 ${activeTab === t.id ? 'scale-110' : 'group-hover:scale-110'}`} />
+                  {workOrderBadge > 0 && activeTab !== t.id && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[14px] h-[14px] px-[3px] bg-amber-500 text-[#020617] text-[8px] font-black rounded-full flex items-center justify-center leading-none">
+                      {workOrderBadge > 9 ? '9+' : workOrderBadge}
+                    </span>
+                  )}
+                </span>
                 {!sidebarCollapsed && <span className={`hidden lg:inline text-[11px] uppercase tracking-widest ml-4 truncate ${activeTab === t.id ? 'font-black' : 'font-bold'}`}>{t.label}</span>}
+                {!sidebarCollapsed && workOrderBadge > 0 && activeTab !== t.id && (
+                  <span className="hidden lg:flex ml-auto items-center justify-center min-w-[18px] h-[18px] px-1 bg-amber-500 text-[#020617] text-[8px] font-black rounded-full">
+                    {workOrderBadge > 9 ? '9+' : workOrderBadge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1338,7 +1915,15 @@ function App() {
         onNavigate={setActiveTab}
       />
 
-      <main className="flex-1 h-full overflow-y-auto relative z-20 min-w-0 pt-14 md:pt-0 pb-16 md:pb-0">
+      <main className="flex-1 h-full overflow-y-auto relative z-20 min-w-0 pt-14 md:pt-0 pb-24 md:pb-0">
+        {/* Offline banner */}
+        {!isOnline && (
+          <div className="flex items-center gap-3 px-5 py-2.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-400 text-[10px] font-black uppercase tracking-widest sticky top-0 z-40 backdrop-blur-md">
+            <WifiOff size={13} />
+            Offline — edits are saved locally and will sync automatically when you reconnect.
+            {pendingWrites > 0 && <span className="ml-auto text-amber-300">{pendingWrites} change{pendingWrites !== 1 ? 's' : ''} queued</span>}
+          </div>
+        )}
         {/* Persistent notification bar */}
         <div className="hidden md:flex items-center justify-between px-6 py-2.5 bg-slate-900/90 border-b border-slate-800/50 shrink-0 sticky top-0 z-30 backdrop-blur-md">
           <div className="flex items-center gap-3 min-w-0">
@@ -1414,6 +1999,7 @@ function App() {
               notify={notify}
               onManageBilling={() => setActiveTab('settings')}
               onSaveFleet={saveFleetToFirestore}
+              onRenameAircraft={renameAircraftReferences}
             />
           )}
           {activeTab === 'maintenance' && (
@@ -1427,33 +2013,60 @@ function App() {
             />
           )}
           {activeTab === 'schedule' && (
-            <ScheduleTab
-              workOrders={tenantWorkOrders}
-              setWorkOrders={setTenantWorkOrders}
-              customers={tenantCustomers}
-              products={tenantProducts}
-              fleet={company.fleet}
-              notify={notify}
-              onAddCustomer={handleAddCustomer}
-              onAddProduct={handleAddProduct}
-              onLogMission={handleLogMission}
-            />
-          )}
-          {activeTab === 'dispatch' && (
-            <ErrorBoundary>
-              <DispatchTab
-                workOrders={dispatcherWorkOrders}
+            <div className="max-w-6xl mx-auto w-full h-full flex flex-col">
+              <ScheduleTab
+                workOrders={tenantWorkOrders}
                 setWorkOrders={setTenantWorkOrders}
                 customers={tenantCustomers}
                 products={tenantProducts}
+                fleet={company.fleet}
                 notify={notify}
-                customUser={customUser}
                 onAddCustomer={handleAddCustomer}
                 onAddProduct={handleAddProduct}
+                onLogMission={handleLogMission}
+                userRole={customUser?.role}
+                defaultLat={company.defaultLat}
+                defaultLon={company.defaultLon}
               />
-            </ErrorBoundary>
+            </div>
           )}
-          {activeTab === 'smart-weather' && <SmartWeatherTab workOrders={tenantWorkOrders} notify={notify} />}
+          {activeTab === 'dispatch' && (
+            <div className="max-w-6xl mx-auto w-full">
+              <ErrorBoundary>
+                <DispatchTab
+                  workOrders={dispatcherWorkOrders}
+                  setWorkOrders={setTenantWorkOrders}
+                  customers={tenantCustomers}
+                  products={tenantProducts}
+                  notify={notify}
+                  customUser={customUser}
+                  onAddCustomer={handleAddCustomer}
+                  onAddProduct={handleAddProduct}
+                  defaultLat={company.defaultLat}
+                  defaultLon={company.defaultLon}
+                />
+              </ErrorBoundary>
+            </div>
+          )}
+          {activeTab === 'smart-route' && (
+            <div className="max-w-6xl mx-auto w-full">
+              <SmartRouteTab workOrders={tenantWorkOrders} notify={notify} defaultLat={company.defaultLat} defaultLon={company.defaultLon} fleet={company.fleet || []} setWorkOrders={setTenantWorkOrders} onComplete={handleSmartRouteComplete} />
+            </div>
+          )}
+          {activeTab === 'work-orders' && (
+            <div className="max-w-6xl mx-auto w-full">
+              <WorkOrdersTab
+                workOrders={userRole === 'Dispatcher' ? dispatcherWorkOrders : userRole === 'Pilot' ? pilotWorkOrders : tenantWorkOrders}
+                setWorkOrders={setTenantWorkOrders}
+                notify={notify}
+                onLogMission={userRole !== 'Dispatcher' ? handleLogMission : undefined}
+                onBulkQueue={userRole !== 'Dispatcher' ? startBulkMissionQueue : undefined}
+                onLogFields={userRole !== 'Dispatcher' ? startFieldMissionQueue : undefined}
+                teamMembers={teamMembers}
+                customUser={customUser}
+              />
+            </div>
+          )}
           {activeTab === 'log' && (
             <MissionLogTab
               logs={userLogs}
@@ -1465,14 +2078,18 @@ function App() {
               isEditing={missionState.isEditing}
               state={missionState}
               setState={setMissionState}
+              defaultState={defaultLogState}
               onCancel={() => {
                 const dirty = missionState.customer || missionState.totalAcreage || missionState.chemical;
                 if (dirty) {
                   if (window.confirm('Save changes before closing?')) { handleMissionSubmit(); return; }
                 }
+                setBulkMissionQueue([]);
                 setMissionState(defaultLogState);
               }}
               onSubmit={handleMissionSubmit}
+              onBulkQueue={startBulkMissionQueue}
+              workOrders={tenantWorkOrders.filter((w) => w.status !== 'Completed')}
               onDelete={handleDelete}
               kmlRef={kmlRef}
               handleKml={handleKmlUpload}
@@ -1518,7 +2135,7 @@ function App() {
             />
           )}
           {activeTab === 'activity' && (
-            <ActivityLogTab activityLog={activityLog} customUser={customUser} />
+            <ActivityLogTab activityLog={activityLog} customUser={customUser} onRevert={handleRevert} />
           )}
           {activeTab === 'settings' && (
             <SettingsTab
@@ -1532,6 +2149,10 @@ function App() {
               onPasswordChanged={handlePasswordChanged}
               onProfileNameChanged={handleProfileNameChanged}
               onSubscriptionChanged={handleSubscriptionChanged}
+              staleCompletionCandidates={staleCompletionCandidates}
+              onApplyStaleCompletionFixes={applyStaleCompletionFixes}
+              staleAircraftIdCandidates={staleAircraftIdCandidates}
+              onApplyAircraftIdCleanup={applyAircraftIdCleanup}
               tenantData={{
                 flightLogs: tenantLogs,
                 workOrders: tenantWorkOrders,
@@ -1546,20 +2167,172 @@ function App() {
         </div>
       </main>
 
+      {/* Completion Email Modal */}
+      {completionEmail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-[2.5rem] shadow-2xl w-full max-w-lg p-8 space-y-5 animate-fade-in overflow-y-auto max-h-[95vh]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-[#9cd33b]/10 rounded-xl text-[#9cd33b]"><Mail size={20} /></div>
+                <h3 className="text-lg font-black uppercase tracking-tight text-slate-100">Complete & Notify Dispatcher</h3>
+              </div>
+              <button type="button" onClick={() => setCompletionEmail(null)} className="p-2 rounded-xl text-slate-500 hover:text-slate-200 hover:bg-slate-800 transition-colors"><X size={16} /></button>
+            </div>
+            {/* Dispatcher email */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">Dispatcher Email</label>
+                {completionEmail.to && !completionEmail.manualEmail && (
+                  <span className="text-[9px] font-black uppercase tracking-widest text-[#9cd33b] bg-[#9cd33b]/10 border border-[#9cd33b]/30 px-2 py-0.5 rounded-full">Auto-filled</span>
+                )}
+              </div>
+              <input
+                type="email"
+                placeholder="dispatcher@example.com"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-200 outline-none focus:border-[#9cd33b]/60 placeholder:text-slate-600"
+                value={completionEmail.manualEmail !== undefined ? completionEmail.manualEmail : completionEmail.to}
+                onChange={(e) => setCompletionEmail((prev) => ({ ...prev, manualEmail: e.target.value }))}
+              />
+            </div>
+            {/* Time Completed */}
+            <div className="space-y-2">
+              <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">Time Completed</label>
+              <input
+                type="time"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-200 outline-none focus:border-[#9cd33b]/60"
+                value={completionEmail.completedTime || ''}
+                onChange={(e) => setCompletionEmail((prev) => ({ ...prev, completedTime: e.target.value }))}
+              />
+              {completionEmail.completedTime && <p className="text-[9px] text-[#9cd33b] font-black">✓ Remaining jobs in today's route will re-anchor from this time on next generate.</p>}
+            </div>
+            {/* Editable field data */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">Treated Acres</label>
+                <input
+                  type="number" step="0.1" min="0"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-[#9cd33b]/60"
+                  value={completionEmail.editTreatedAcres ?? completionEmail.treatedAcreage}
+                  onChange={(e) => {
+                    const ac = e.target.value;
+                    const gal = (parseFloat(ac) * (completionEmail.gpa || 2)).toFixed(2);
+                    setCompletionEmail((prev) => ({ ...prev, editTreatedAcres: ac, editGallons: gal }));
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">Field Area (AC)</label>
+                <input
+                  type="number" step="0.1" min="0"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-[#9cd33b]/60"
+                  value={completionEmail.editFieldArea ?? completionEmail.fieldArea}
+                  onChange={(e) => setCompletionEmail((prev) => ({ ...prev, editFieldArea: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">Gallons Applied</label>
+                <input
+                  type="number" step="0.1" min="0"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-[#9cd33b] font-black outline-none focus:border-[#9cd33b]/60 bg-[#9cd33b]/5 border-[#9cd33b]/20"
+                  value={completionEmail.editGallons ?? completionEmail.gallons}
+                  onChange={(e) => setCompletionEmail((prev) => ({ ...prev, editGallons: e.target.value }))}
+                />
+              </div>
+            </div>
+            {/* Static info */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-2.5 text-xs">
+              <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Customer</span><span className="text-slate-200">{completionEmail.customer}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Date</span><span className="text-slate-200">{completionEmail.date}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Chemical</span><span className="text-slate-200">{completionEmail.chemical || '—'}</span></div>
+              {completionEmail.chemRate > 0 && (
+                <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Chemical Rate</span><span className="text-slate-200 font-mono">{completionEmail.chemRate} oz/ac</span></div>
+              )}
+              {completionEmail.ozApplied && (
+                <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Oz Applied</span><span className="text-slate-200 font-black">{completionEmail.ozApplied} oz</span></div>
+              )}
+              <div className="flex justify-between"><span className="text-slate-500 font-black uppercase tracking-widest">Pilot</span><span className="text-slate-200">{completionEmail.pilot}</span></div>
+            </div>
+            <div className="flex gap-3">
+              <a
+                href={(() => {
+                  const emailTo = completionEmail.manualEmail !== undefined ? completionEmail.manualEmail : completionEmail.to;
+                  const fa = completionEmail.editFieldArea ?? completionEmail.fieldArea;
+                  const ta = completionEmail.editTreatedAcres ?? completionEmail.treatedAcreage;
+                  const gal = completionEmail.editGallons ?? completionEmail.gallons;
+                  const ct = completionEmail.completedTime ? `\nTime Completed: ${completionEmail.completedTime}` : '';
+                  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(emailTo)}&su=${encodeURIComponent(`Mission Completed – ${completionEmail.customer} – ${completionEmail.date}`)}&body=${encodeURIComponent(`Hi,\n\nThe following mission has been completed:\n\nCustomer: ${completionEmail.customer}\nLocation: ${completionEmail.location}\nDate: ${completionEmail.date}${ct}\nChemical Applied: ${completionEmail.chemical}${completionEmail.chemRate > 0 ? `\nChemical Rate: ${completionEmail.chemRate} oz/ac` : ''}${completionEmail.ozApplied ? `\nOz Applied: ${completionEmail.ozApplied} oz` : ''}\nField Area: ${fa} acres\nTreated Acres: ${ta} acres\nGallons Applied: ${gal} gallons\nPilot: ${completionEmail.pilot}\n\nThank you,\nSprayOps`)}`;
+                })()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  // Save completedTime and updated acres back to work order
+                  if (completionEmail.workOrderId) {
+                    const ct = completionEmail.completedTime || '';
+                    const ta = completionEmail.editTreatedAcres ?? String(completionEmail.treatedAcreage);
+                    setTenantWorkOrders((prev) => prev.map((w) =>
+                      w.id === completionEmail.workOrderId
+                        ? { ...w, status: 'Completed', completedTime: ct, treatedAcres: ta }
+                        : w
+                    ));
+                  }
+                  setCompletionEmail(null);
+                }}
+                className="flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#9cd33b] text-[#020617] font-black uppercase text-[10px] tracking-widest hover:bg-[#8ac22a] transition-colors"
+              >
+                <Mail size={13} /> Send & Complete
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  // Save without opening email
+                  if (completionEmail.workOrderId) {
+                    const ct = completionEmail.completedTime || '';
+                    const ta = completionEmail.editTreatedAcres ?? String(completionEmail.treatedAcreage);
+                    setTenantWorkOrders((prev) => prev.map((w) =>
+                      w.id === completionEmail.workOrderId
+                        ? { ...w, status: 'Completed', completedTime: ct, treatedAcres: ta }
+                        : w
+                    ));
+                  }
+                  setCompletionEmail(null);
+                }}
+                className="px-5 py-3 rounded-xl bg-slate-800 text-slate-300 font-black uppercase text-[10px] tracking-widest hover:bg-slate-700 transition-colors"
+              >
+                Save Only
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Bottom Tab Bar */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 flex items-center justify-around px-1 py-1.5 safe-area-inset-bottom">
+      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 flex items-center justify-around px-1 pt-2 pb-safe">
         {tabs.slice(0, 5).map((t) => {
           const Icon = t.icon;
+          const workOrderBadge = t.id === 'work-orders'
+            ? (userRole === 'Manager'
+                ? tenantWorkOrders.filter((wo) => !wo.assignedPilot && wo.status !== 'Completed').length
+                : userRole === 'Pilot'
+                ? pilotWorkOrders.filter((wo) => wo.status === 'Pending Dispatch' || wo.status === 'Scheduled').length
+                : 0)
+            : 0;
           return (
-            <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex flex-col items-center gap-0.5 p-1.5 rounded-xl min-w-0 flex-1 transition-all ${activeTab === t.id ? 'text-[#9cd33b]' : 'text-slate-500'}`}>
-              <Icon size={18} />
-              <span className="text-[7px] font-black uppercase tracking-wider truncate w-full text-center">{t.label}</span>
+            <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex flex-col items-center gap-1 p-2 rounded-xl min-w-0 flex-1 transition-all relative ${activeTab === t.id ? 'text-[#9cd33b] bg-[#9cd33b]/10' : 'text-slate-500'}`}>
+              <span className="relative">
+                <Icon size={20} />
+                {workOrderBadge > 0 && activeTab !== t.id && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[14px] h-[14px] px-[3px] bg-amber-500 text-[#020617] text-[8px] font-black rounded-full flex items-center justify-center leading-none">
+                    {workOrderBadge > 9 ? '9+' : workOrderBadge}
+                  </span>
+                )}
+              </span>
+              <span className="text-[8px] font-black uppercase tracking-wider truncate w-full text-center">{t.label}</span>
             </button>
           );
         })}
-        <button onClick={() => setMobileNavOpen(true)} className="flex flex-col items-center gap-0.5 p-1.5 rounded-xl min-w-0 flex-1 text-slate-500 transition-all">
-          <Menu size={18} />
-          <span className="text-[7px] font-black uppercase tracking-wider">More</span>
+        <button onClick={() => setMobileNavOpen(true)} className="flex flex-col items-center gap-1 p-2 rounded-xl min-w-0 flex-1 text-slate-500 transition-all">
+          <Menu size={20} />
+          <span className="text-[8px] font-black uppercase tracking-wider">More</span>
         </button>
       </div>
     </div>

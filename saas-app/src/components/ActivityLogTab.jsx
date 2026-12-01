@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Activity, Search, Filter } from 'lucide-react';
+import { Activity, Search, Filter, RotateCcw } from 'lucide-react';
 import { Card } from './ui/components';
 
 const ACTION_COLORS = {
@@ -31,10 +31,13 @@ const timeAgo = (iso) => {
   return new Date(iso).toLocaleDateString();
 };
 
-const ActivityLogTab = ({ activityLog = [], customUser }) => {
+const REVERTABLE_ACTIONS = new Set(['create', 'update', 'delete']);
+
+const ActivityLogTab = ({ activityLog = [], customUser, onRevert }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterAction, setFilterAction] = useState('all');
-  const isManager = customUser?.role === 'Manager';
+  const [confirmRevertId, setConfirmRevertId] = useState(null);
+  const isManager = customUser?.role === 'Manager' || customUser?.role === 'Admin';
 
   const actionTypes = useMemo(() => {
     const types = new Set(activityLog.map((e) => e.action).filter(Boolean));
@@ -99,23 +102,60 @@ const ActivityLogTab = ({ activityLog = [], customUser }) => {
             <p className="text-center text-[10px] text-slate-500 font-bold uppercase tracking-widest py-8">No activity events found</p>
           </Card>
         ) : (
-          filtered.slice(0, 100).map((event) => (
-            <div key={event.id} className="flex items-start gap-4 bg-slate-900/50 border border-slate-800/50 p-4 rounded-2xl hover:bg-slate-800/30 transition-colors">
+          filtered.slice(0, 100).map((event) => {
+            const canRevert = isManager && onRevert && REVERTABLE_ACTIONS.has(event.action) && event.revertable && !event.reverted;
+            const isConfirming = confirmRevertId === event.id;
+            return (
+            <div key={event.id} className={`flex items-start gap-4 border p-4 rounded-2xl transition-colors ${event.reverted ? 'bg-slate-900/20 border-slate-800/30 opacity-50' : 'bg-slate-900/50 border-slate-800/50 hover:bg-slate-800/30'}`}>
               <div className={`shrink-0 mt-0.5 w-8 h-8 rounded-xl flex items-center justify-center border ${getColor(event.action)}`}>
                 <Activity size={14} />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${getColor(event.action)}`}>{event.action}</span>
+                  <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${getColor(event.action)}`}>{event.reverted ? 'reverted' : event.action}</span>
                   {isManager && event.username && (
                     <span className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">{event.username}</span>
                   )}
+                  {event.collection && (
+                    <span className="text-[9px] text-slate-600 font-bold uppercase tracking-widest">{event.collection.replace(/_/g, ' ')}</span>
+                  )}
                 </div>
                 <p className="text-sm text-slate-300 font-bold mt-1 break-words">{event.detail}</p>
+                {event.reverted && <p className="text-[9px] text-slate-500 font-bold mt-1 uppercase tracking-widest">This action was reverted</p>}
               </div>
-              <span className="text-[9px] text-slate-600 font-bold uppercase tracking-widest shrink-0 mt-1">{timeAgo(event.timestamp)}</span>
+              <div className="flex flex-col items-end gap-2 shrink-0">
+                <span className="text-[9px] text-slate-600 font-bold uppercase tracking-widest">{timeAgo(event.timestamp)}</span>
+                {canRevert && !isConfirming && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRevertId(event.id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-black uppercase tracking-widest hover:border-amber-500/50 hover:text-amber-400 transition-colors"
+                  >
+                    <RotateCcw size={10} /> Revert
+                  </button>
+                )}
+                {canRevert && isConfirming && (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => { onRevert(event); setConfirmRevertId(null); }}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 text-[9px] font-black uppercase tracking-widest hover:bg-amber-500/25 transition-colors"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevertId(null)}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-500 text-[9px] font-black uppercase tracking-widest hover:text-slate-300 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          ))
+            );
+          })
         )}
         {filtered.length > 100 && (
           <p className="text-center text-[9px] text-slate-600 font-bold uppercase tracking-widest py-2">Showing first 100 of {filtered.length} events</p>

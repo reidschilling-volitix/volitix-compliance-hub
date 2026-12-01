@@ -891,6 +891,155 @@ const queryDiscoveredParcel = async (fips, countyName, stateName, lat, lng) => {
   };
 };
 
+// ——— SAM AI Field Boundary Detection ———
+// Requires HF_TOKEN secret: `firebase functions:secrets:set HF_TOKEN`
+// Zoom 15 (~4.8 m/px, tile = 1.2 km²) shows whole fields in context.
+// A 40-acre field = ~10% tile coverage; a house/tree = <0.1% — easy to separate.
+const SAM_ZOOM = 15;
+
+const latLngToTileCoords = (lat, lng, zoom) => {
+  const n = 1 << zoom;
+  const tileX = Math.floor((lng + 180) / 360 * n);
+  const latRad = lat * Math.PI / 180;
+  const tileY = Math.floor((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n);
+  const pixX = Math.floor(((lng + 180) / 360 * n - tileX) * 256);
+  const pixY = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n - tileY) * 256);
+  return { tileX, tileY, pixX, pixY };
+};
+
+const tilePixelToLatLng = (px, py, tileX, tileY, zoom) => {
+  const n = 1 << zoom;
+  const lon = (tileX * 256 + px) / (n * 256) * 360 - 180;
+  const latRad = Math.atan(Math.sinh(Math.PI * (1 - 2 * (tileY * 256 + py) / (n * 256))));
+  return [lon, latRad * 180 / Math.PI]; // [lon, lat] — ring format
+};
+
+// Douglas-Peucker polyline simplification
+const dpSimplify = (pts, eps) => {
+  if (pts.length <= 2) return pts;
+  const [x1, y1] = pts[0], [x2, y2] = pts[pts.length - 1];
+  const denom = Math.sqrt((y2 - y1) ** 2 + (x2 - x1) ** 2) || 1;
+  let maxD = 0, idx = 1;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i];
+    const d = Math.abs((y2 - y1) * px - (x2 - x1) * py + x2 * y1 - y2 * x1) / denom;
+    if (d > maxD) { maxD = d; idx = i; }
+  }
+  if (maxD > eps) {
+    const left = dpSimplify(pts.slice(0, idx + 1), eps);
+    const right = dpSimplify(pts.slice(idx), eps);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [pts[0], pts[pts.length - 1]];
+};
+
+// Count foreground pixels in a decoded RGBA buffer
+const countFgPixels = (data, width, height) => {
+  let n = 0;
+  for (let i = 0; i < width * height; i++) {
+    if (data[i * 4] > 128 || data[i * 4 + 3] > 128) n++;
+  }
+  return n;
+};
+
+// Pick the most "field-like" mask from SAM's 3 candidates.
+// Strategy: at zoom-15 a field covers ~1–55% of the tile.
+// Trees/houses/roads cover <0.5%. Full background covers >70%.
+// Among valid candidates we prefer the one closest to 15% (typical ~40-acre field).
+const selectFieldMask = (masks) => {
+  let PNG;
+  try { PNG = require('pngjs').PNG; } catch { return null; }
+
+  const scored = masks.map(m => {
+    if (!m?.mask) return null;
+    try {
+      const buf = Buffer.from(m.mask, 'base64');
+      const png = PNG.sync.read(buf);
+      const total = png.width * png.height;
+      const fg = countFgPixels(png.data, png.width, png.height);
+      const coverage = fg / total;
+      return { buf, png, coverage, samScore: m.score || 0 };
+    } catch { return null; }
+  }).filter(Boolean);
+
+  if (!scored.length) return null;
+
+  // Field range: at least 0.5% (≥2-acre field visible) and at most 65% of tile
+  const candidates = scored.filter(m => m.coverage >= 0.005 && m.coverage <= 0.65);
+
+  if (candidates.length) {
+    // Pick mask whose coverage is closest to 15% (typical single field)
+    return candidates.reduce((best, m) =>
+      Math.abs(m.coverage - 0.15) < Math.abs(best.coverage - 0.15) ? m : best
+    );
+  }
+
+  // No field-sized mask found — take the largest mask short of full background
+  const fallback = scored.filter(m => m.coverage < 0.75);
+  return fallback.length
+    ? fallback.reduce((a, b) => b.coverage > a.coverage ? b : a)
+    : null;
+};
+
+// Extract an outline polygon from a SAM mask PNG buffer
+const maskToRing = (selected, tileX, tileY, zoom) => {
+  const { png } = selected;
+  const { width, height, data } = png;
+  const isFg = (x, y) => { const i = (y * width + x) * 4; return data[i] > 128 || data[i + 3] > 128; };
+  // Scanline: find leftmost / rightmost foreground pixel per row
+  const STEP = 3;
+  const leftEdge = [], rightEdge = [];
+  for (let y = 0; y < height; y += STEP) {
+    let left = -1, right = -1;
+    for (let x = 0; x < width; x++) {
+      if (isFg(x, y)) { if (left < 0) left = x; right = x; }
+    }
+    if (left >= 0) { leftEdge.push([left, y]); rightEdge.push([right, y]); }
+  }
+  if (leftEdge.length < 4) return null;
+  // Polygon: left edge top→bottom, right edge bottom→top
+  const pixPoly = [...leftEdge, ...rightEdge.reverse()];
+  const simplified = dpSimplify(pixPoly, 3);
+  const ring = simplified.map(([px, py]) => tilePixelToLatLng(px, py, tileX, tileY, zoom));
+  return ring.length >= 4 ? ring : null;
+};
+
+const querySAMBoundary = async (lat, lng) => {
+  const HF_TOKEN = process.env.HF_TOKEN;
+  if (!HF_TOKEN) return null;
+  const { tileX, tileY, pixX, pixY } = latLngToTileCoords(lat, lng, SAM_ZOOM);
+  // 1. Fetch satellite tile from ESRI World Imagery
+  const tileUrl = `https://server.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/${SAM_ZOOM}/${tileY}/${tileX}`;
+  let imgBase64;
+  try {
+    const r = await fetch(tileUrl, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    imgBase64 = Buffer.from(await r.arrayBuffer()).toString('base64');
+  } catch { return null; }
+  // 2. Call Hugging Face SAM — point prompt at clicked pixel
+  let allMasks;
+  try {
+    const r = await fetch('https://api-inference.huggingface.co/models/facebook/sam-vit-base', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${HF_TOKEN}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        inputs: { image: imgBase64, input_points: [[pixX, pixY]], input_labels: [1] },
+      }),
+    });
+    if (!r.ok) return null;
+    allMasks = await r.json();
+    if (!Array.isArray(allMasks) || !allMasks.length) return null;
+  } catch { return null; }
+  // 3. Select the most field-sized mask (not smallest object like trees/houses)
+  const selected = selectFieldMask(allMasks);
+  if (!selected) return null;
+  // 4. Trace mask → lat/lng polygon ring
+  const ring = maskToRing(selected, tileX, tileY, SAM_ZOOM);
+  if (!ring) return null;
+  return { source: 'ai_sam', ring };
+};
+
 exports.getFieldBoundary = onRequest({ timeoutSeconds: 120 }, async (req, res) => {
   // CORS
   res.set('Access-Control-Allow-Origin', '*');
@@ -930,6 +1079,11 @@ exports.getFieldBoundary = onRequest({ timeoutSeconds: 120 }, async (req, res) =
     // Step 3: Fall back to USDA CSB
     if (!result) {
       result = await queryCSB(lat, lng);
+    }
+
+    // Step 4: AI fallback — SAM on satellite imagery (requires HF_TOKEN secret)
+    if (!result) {
+      result = await querySAMBoundary(lat, lng);
     }
 
     if (!result) {

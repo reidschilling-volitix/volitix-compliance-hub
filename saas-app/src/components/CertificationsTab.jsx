@@ -1,4 +1,5 @@
-import { Award, AlertTriangle } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Award, AlertTriangle, Search } from 'lucide-react';
 import { FormCard, TableCard, Input, Select, ActionButtons } from './ui/components';
 
 const defaultCertState = {
@@ -33,6 +34,17 @@ const ExpirationBadge = ({ dateStr }) => {
 };
 
 const CertificationsTab = ({ items, isEditing, state, setState, onCancel, onSubmit, onDelete }) => {
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((c) =>
+      (c.name || '').toLowerCase().includes(q) ||
+      (c.licenseNumber || '').toLowerCase().includes(q) ||
+      (c.state || '').toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
   if (isEditing) {
     return (
       <FormCard
@@ -62,6 +74,18 @@ const CertificationsTab = ({ items, isEditing, state, setState, onCancel, onSubm
 
   return (
     <TableCard title="Compliance Certifications" icon={Award} actionLabel="Certificate" onAction={() => setState({ ...defaultCertState, isEditing: true })}>
+      <div className="px-6 py-4 border-b border-slate-800">
+        <div className="relative max-w-sm">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input
+            type="text"
+            placeholder="Search certs..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 pl-9 pr-4 py-2.5 rounded-xl text-xs text-slate-200 outline-none focus:border-[#9cd33b] transition-colors"
+          />
+        </div>
+      </div>
       <table className="w-full text-left min-w-[600px]">
         <thead className="thead">
           <tr>
@@ -72,14 +96,14 @@ const CertificationsTab = ({ items, isEditing, state, setState, onCancel, onSubm
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/40">
-          {items.length === 0 ? (
+          {filtered.length === 0 ? (
             <tr>
               <td colSpan="4" className="p-8 text-center text-slate-500 font-bold uppercase tracking-widest text-[10px]">
-                No certs filed.
+                {search ? 'No matching certs.' : 'No certs filed.'}
               </td>
             </tr>
           ) : (
-            items.map((cert) => (
+            filtered.map((cert) => (
               <tr key={cert.id} className="tr">
                 <td className="td min-w-[150px]">
                   <p className="font-black text-slate-200 text-sm break-words">{String(cert.name)}</p>

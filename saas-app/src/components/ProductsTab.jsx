@@ -1,16 +1,39 @@
-import { FlaskConical, AlertTriangle } from 'lucide-react';
-import { FormCard, TableCard, Input, TextArea, ActionButtons } from './ui/components';
+import { useState, useMemo } from 'react';
+import { FlaskConical, AlertTriangle, Search } from 'lucide-react';
+import { FormCard, TableCard, Input, TextArea, ActionButtons, Select } from './ui/components';
+
+const PESTICIDE_TYPES = [
+  'Fungicide',
+  'Herbicide',
+  'Insecticide',
+  'Miticide',
+  'Nematicide',
+  'Plant Growth Regulator',
+  'Rodenticide',
+  'Other',
+];
 
 const defaultProductState = {
   id: '',
   isEditing: false,
   name: '',
+  pesticideType: '',
   defaultRate: '',
   inventory: '',
   description: ''
 };
 
 const ProductsTab = ({ items, isEditing, state, setState, onCancel, onSubmit, onDelete }) => {
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((p) =>
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.description || '').toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
   if (isEditing) {
     return (
       <FormCard
@@ -22,6 +45,14 @@ const ProductsTab = ({ items, isEditing, state, setState, onCancel, onSubmit, on
       >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
           <Input label="Chemical Name" value={state.name} onChange={(e) => setState({ ...state, name: e.target.value })} required />
+          <Select
+            label="Pesticide Type"
+            value={state.pesticideType || ''}
+            onChange={(e) => setState({ ...state, pesticideType: e.target.value })}
+          >
+            <option value="">— Select Type —</option>
+            {PESTICIDE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </Select>
           <Input
             label="Default Rate"
             type="number"
@@ -47,26 +78,44 @@ const ProductsTab = ({ items, isEditing, state, setState, onCancel, onSubmit, on
 
   return (
     <TableCard title="Chemical Inventory" icon={FlaskConical} actionLabel="Product" onAction={() => setState({ ...defaultProductState, isEditing: true })}>
+      <div className="px-6 py-4 border-b border-slate-800">
+        <div className="relative max-w-sm">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input
+            type="text"
+            placeholder="Search products..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 pl-9 pr-4 py-2.5 rounded-xl text-xs text-slate-200 outline-none focus:border-[#9cd33b] transition-colors"
+          />
+        </div>
+      </div>
       <table className="w-full text-left min-w-[600px]">
         <thead className="thead">
           <tr>
             <th className="th">Product Name</th>
+            <th className="th">Pesticide Type</th>
             <th className="th">Application Rate</th>
             <th className="th">Inventory Stock</th>
             <th className={`${'th'} text-right`}>Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/40">
-          {items.length === 0 ? (
+          {filtered.length === 0 ? (
             <tr>
               <td colSpan="4" className="p-8 text-center text-slate-500 font-bold uppercase tracking-widest text-[10px]">
-                No products saved.
+                {search ? 'No matching products.' : 'No products saved.'}
               </td>
             </tr>
           ) : (
-            items.map((product) => (
+            filtered.map((product) => (
               <tr key={product.id} className="tr">
                 <td className="td min-w-[200px]"><p className="font-black text-slate-200 text-sm uppercase break-words">{String(product.name)}</p></td>
+                <td className="td min-w-[140px]">
+                  {product.pesticideType
+                    ? <span className="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg border bg-slate-800/80 text-slate-300 border-slate-700">{product.pesticideType}</span>
+                    : <span className="text-[9px] text-slate-600">—</span>}
+                </td>
                 <td className="td min-w-[150px]"><p className="text-[#9cd33b] font-black bg-slate-950 inline-block px-3 py-1 rounded-lg text-xs break-words">{String(product.defaultRate || '0')} <span className="text-[9px] text-slate-500 ml-1">oz/ac</span></p></td>
                   <td className="td min-w-[150px]">
                     <p className="text-blue-400 font-black bg-slate-950 inline-block px-3 py-1 rounded-lg text-xs break-words">{String(parseFloat(product.inventory || 0).toFixed(2))} <span className="text-[9px] text-slate-500 ml-1">Gal</span></p>

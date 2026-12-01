@@ -11,28 +11,34 @@
 
 /* Make Leaflet polygon edit vertex handles larger and easier to grab */
 .leaflet-editing-icon {
-  width: 14px !important;
-  height: 14px !important;
-  margin-left: -7px !important;
-  margin-top: -7px !important;
+  width: 16px !important;
+  height: 16px !important;
+  margin-left: -8px !important;
+  margin-top: -8px !important;
   border-radius: 50% !important;
-  background: #9cd33b !important;
+  background: #f59e0b !important;
   border: 2px solid #fff !important;
-  box-shadow: 0 0 6px rgba(0,0,0,0.5) !important;
-  cursor: grab !important;
+  box-shadow: 0 0 8px rgba(0,0,0,0.6) !important;
+  cursor: pointer !important;
+  transition: transform 0.1s, background 0.1s !important;
+}
+.leaflet-editing-icon:hover {
+  transform: scale(1.4) !important;
+  background: #ef4444 !important;
 }
 .leaflet-editing-icon:active {
   cursor: grabbing !important;
-  background: #ffb700 !important;
-  transform: scale(1.3);
+  background: #ef4444 !important;
+  transform: scale(1.5) !important;
 }
-/* Midpoint ghost handles */
+/* Hide the native leaflet-draw toolbar — replaced by our custom tool palette */
+.leaflet-draw.leaflet-control {
+  display: none !important;
+}
+/* Midpoint ghost handles — hidden (we suppress them in JS too) */
 .leaflet-div-icon.leaflet-editing-icon {
-  opacity: 0.6;
-}
-.leaflet-div-icon.leaflet-editing-icon:hover {
-  opacity: 1;
-  background: #ffb700 !important;
+  opacity: 0;
+  pointer-events: none !important;
 }
 
 /* Utility classes from original */
@@ -167,6 +173,11 @@ body {
 /* Utility for even thinner scrollbars in panels */
 .scrollbar-thin::-webkit-scrollbar { width: 4px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.25); border-radius: 2px; }
+
+/* Safe-area bottom padding — handles iPhone home indicator */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
 
 .animate-fade-in {
   animation: fadeIn 0.4s ease-out;

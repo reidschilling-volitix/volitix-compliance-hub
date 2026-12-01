@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Wrench, X, AlertTriangle } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Wrench, X, AlertTriangle, Search } from 'lucide-react';
 import { Button, FormCard, Input, Select, TableCard, ActionButtons, TextArea, tw } from './ui/components';
 
 const defaultRecord = {
@@ -27,6 +27,17 @@ const MaintenanceTab = ({ maintenanceRecords, setMaintenanceRecords, equipmentLi
   const [equipState, setEquipState] = useState(defaultEquipment);
   const [inlineEquip, setInlineEquip] = useState(false);
   const [newEquipData, setNewEquipData] = useState({ name: '', type: 'Drone', serialNumber: '' });
+  const [search, setSearch] = useState('');
+
+  const filteredRecords = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return maintenanceRecords;
+    return maintenanceRecords.filter((m) =>
+      (m.assetId || '').toLowerCase().includes(q) ||
+      (m.workPerformed || '').toLowerCase().includes(q) ||
+      (m.date || '').includes(q)
+    );
+  }, [maintenanceRecords, search]);
 
   const saveRecord = () => {
     if (!record.date || !record.assetId || !record.workPerformed) {
@@ -188,6 +199,18 @@ const MaintenanceTab = ({ maintenanceRecords, setMaintenanceRecords, equipmentLi
   ) : (
     <div className="space-y-8">
       <TableCard title="Maintenance Logs" icon={Wrench} actionLabel="Log" onAction={() => { setRecord(defaultRecord); setEditingLog(true); }}>
+        <div className="px-6 py-4 border-b border-slate-800">
+          <div className="relative max-w-sm">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              placeholder="Search records..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-800 pl-9 pr-4 py-2.5 rounded-xl text-xs text-slate-200 outline-none focus:border-[#9cd33b] transition-colors"
+            />
+          </div>
+        </div>
         <table className="w-full text-left min-w-[600px]">
           <thead className={tw.thead}>
             <tr>
@@ -197,14 +220,14 @@ const MaintenanceTab = ({ maintenanceRecords, setMaintenanceRecords, equipmentLi
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/40">
-            {maintenanceRecords.length === 0 ? (
+            {filteredRecords.length === 0 ? (
               <tr>
                 <td colSpan="3" className="p-8 text-center text-slate-500 font-bold uppercase tracking-widest text-[10px]">
-                  No maintenance recorded.
+                  {search ? 'No matching records.' : 'No maintenance recorded.'}
                 </td>
               </tr>
             ) : (
-              maintenanceRecords.map((m) => (
+              filteredRecords.map((m) => (
                 <tr key={m.id} className={tw.tr}>
                   <td className={`${tw.td} min-w-[150px]`}>
                     <p className="font-mono text-[#9cd33b] text-xs font-black break-words">{String(m.date)}</p>

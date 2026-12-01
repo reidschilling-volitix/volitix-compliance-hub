@@ -3,33 +3,34 @@ import { Plane, Edit3, Trash2, Plus, Save } from 'lucide-react';
 import { Button, Card, Input, Select } from './ui/components';
 
 const PREDEFINED_DRONES = [
-  { label: 'DJI Agras T10', rate: 12 },
-  { label: 'DJI Agras T20', rate: 20 },
-  { label: 'DJI Agras T30', rate: 30 },
-  { label: 'DJI Agras T40', rate: 40 },
-  { label: 'DJI Agras T50', rate: 45 },
-  { label: 'DJI Agras T100', rate: 60 },
-  { label: 'XAG P40 / V40', rate: 25 },
-  { label: 'XAG P100', rate: 38 },
-  { label: 'XAG P100 Pro', rate: 45 },
-  { label: 'XAG P150', rate: 55 },
-  { label: 'XAG P150 MAX', rate: 60 },
-  { label: 'Hylio AG-110', rate: 12 },
-  { label: 'Hylio AG-116', rate: 18 },
-  { label: 'Hylio AG-122', rate: 25 },
-  { label: 'Hylio AG-130 / AG-230', rate: 35 },
-  { label: 'Hylio AG-272', rate: 50 },
-  { label: 'EAVision J70', rate: 30 },
-  { label: 'EAVision J100', rate: 40 },
-  { label: 'EAVision J150', rate: 50 },
-  { label: 'Ceres Air Black Betty', rate: 35 },
-  { label: 'Vector AGR HD580', rate: 55 },
-  { label: 'Talos T60x', rate: 50 },
-  { label: 'Custom (Add New Model)', rate: '' }
+  { label: 'DJI Agras T10',           rate: 12, tankL: 10,  batteryMins: 22, maxMph: 22.4 },  // 10 m/s
+  { label: 'DJI Agras T20',           rate: 20, tankL: 20,  batteryMins: 20, maxMph: 22.4 },  // 10 m/s
+  { label: 'DJI Agras T30',           rate: 30, tankL: 30,  batteryMins: 18, maxMph: 22.4 },  // 10 m/s
+  { label: 'DJI Agras T40',           rate: 40, tankL: 40,  batteryMins: 22, maxMph: 22.4 },  // 10 m/s
+  { label: 'DJI Agras T50',           rate: 45, tankL: 50,  batteryMins: 22, maxMph: 22.4 },  // 10 m/s
+  { label: 'DJI Agras T100',          rate: 60, tankL: 100, batteryMins: 20, maxMph: 44.3 },  // 65 ft/s
+  { label: 'XAG P40 / V40',           rate: 25, tankL: 40,  batteryMins: 20, maxMph: 22.4 },  // ~10 m/s
+  { label: 'XAG P100',                rate: 38, tankL: 100, batteryMins: 18, maxMph: 30.9 },  // 13.8 m/s
+  { label: 'XAG P100 Pro',            rate: 45, tankL: 100, batteryMins: 20, maxMph: 30.9 },  // 13.8 m/s
+  { label: 'XAG P150',                rate: 55, tankL: 150, batteryMins: 18, maxMph: 40.3 },  // 18 m/s
+  { label: 'XAG P150 MAX',            rate: 60, tankL: 150, batteryMins: 20, maxMph: 44.7 },  // 20 m/s
+  { label: 'Hylio AG-110',            rate: 12, tankL: 10,  batteryMins: 20, maxMph: 30 },    // ARES platform ~30 mph
+  { label: 'Hylio AG-116',            rate: 18, tankL: 16,  batteryMins: 20, maxMph: 30 },
+  { label: 'Hylio AG-122',            rate: 25, tankL: 22,  batteryMins: 20, maxMph: 30 },
+  { label: 'Hylio AG-130 / AG-230',   rate: 35, tankL: 30,  batteryMins: 20, maxMph: 30 },
+  { label: 'Hylio AG-272',            rate: 50, tankL: 72,  batteryMins: 22, maxMph: 30 },
+  { label: 'EAVision J70',            rate: 30, tankL: 70,  batteryMins: 20, maxMph: 30 },    // 30 mph spec
+  { label: 'EAVision J100',           rate: 40, tankL: 100, batteryMins: 20, maxMph: 30 },    // same platform
+  { label: 'EAVision J150',           rate: 50, tankL: 150, batteryMins: 20, maxMph: 30 },    // 30 mph spec
+  { label: 'Ceres Air Black Betty',   rate: 35, tankL: 40,  batteryMins: 20, maxMph: 44.7 },  // 20 m/s
+  { label: 'Vector AGR HD580',        rate: 55, tankL: 80,  batteryMins: 22, maxMph: 40.3 },  // 18.2 m/s (Raptor Dynamic)
+  { label: 'Talos T60x',              rate: 50, tankL: 60,  batteryMins: 20, maxMph: 30.9 },  // 45.3 ft/s
+  { label: 'Custom (Add New Model)',  rate: '', tankL: '',  batteryMins: '', maxMph: '' }
 ];
 
-const FleetTab = ({ company, setCompany, customUser, subscription, notify, onManageBilling, onSaveFleet }) => {
+const FleetTab = ({ company, setCompany, customUser, subscription, notify, onManageBilling, onSaveFleet, onRenameAircraft }) => {
   const [editingDrone, setEditingDrone] = useState(null);
+  const [editOriginalId, setEditOriginalId] = useState(null);
 
   const includedDrones = Math.max(0, Number(subscription?.includedDrones ?? 2) || 2);
   const extraDrones = Math.max(0, Number(subscription?.extraDrones ?? 0) || 0);
@@ -102,13 +103,21 @@ const FleetTab = ({ company, setCompany, customUser, subscription, notify, onMan
                 <span className="text-2xl font-black text-slate-100 block truncate">{String(drone.id)}</span>
                 <p className="text-sm text-[#9cd33b] font-bold uppercase mt-1 truncate">
                   {String(drone.model)}
-                  <span className="text-slate-500 font-mono text-[10px] ml-2">({String(drone.sprayRate || 30)} AC/HR @ 2 GPA)</span>
+                  <span className="text-slate-500 font-mono text-[10px] ml-2">({String(drone.sprayRate || 30)} AC/HR)</span>
                 </p>
                 <p className="text-[10px] text-slate-500 font-mono mt-1 truncate">S/N: {String(drone.sn)}</p>
+                <p className="text-[10px] text-slate-600 font-mono mt-0.5">
+                  {drone.tankCapacity ? `${drone.tankCapacity}L tank` : '—'}
+                  {drone.batteryMins ? ` · ${drone.batteryMins} min battery` : ''}
+                  {drone.maxSpeedMph ? ` · ${drone.maxSpeedMph} mph max` : ''}
+                </p>
               </div>
               {customUser?.role === 'Manager' && (
                 <button
-                  onClick={() => setEditingDrone(editingDrone === idx ? null : idx)}
+                  onClick={() => {
+                    if (editingDrone === idx) { setEditingDrone(null); }
+                    else { setEditOriginalId(drone.id); setEditingDrone(idx); }
+                  }}
                   className={`shrink-0 p-3 rounded-xl transition-colors ${
                     editingDrone === idx ? 'bg-slate-800 text-white' : 'text-blue-500 bg-blue-500/10 hover:bg-blue-500/20'
                   }`}
@@ -144,6 +153,9 @@ const FleetTab = ({ company, setCompany, customUser, subscription, notify, onMan
                       const preset = PREDEFINED_DRONES.find((p) => p.label === val);
                       fleet[idx].model = val;
                       fleet[idx].sprayRate = preset?.rate || '';
+                      if (preset?.tankL)       fleet[idx].tankCapacity  = preset.tankL;
+                      if (preset?.batteryMins) fleet[idx].batteryMins   = preset.batteryMins;
+                      if (preset?.maxMph)      fleet[idx].maxSpeedMph   = preset.maxMph;
                     }
                     saveFleet(fleet);
                   }}
@@ -191,8 +203,54 @@ const FleetTab = ({ company, setCompany, customUser, subscription, notify, onMan
                   }}
                 />
 
+                <div className="grid grid-cols-3 gap-3">
+                  <Input
+                    label="Tank Capacity (L)"
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 40"
+                    value={drone.tankCapacity ?? ''}
+                    onChange={(e) => {
+                      const fleet = [...(company.fleet || [])];
+                      fleet[idx].tankCapacity = e.target.value;
+                      saveFleet(fleet);
+                    }}
+                  />
+                  <Input
+                    label="Battery Flight (min)"
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 22"
+                    value={drone.batteryMins ?? ''}
+                    onChange={(e) => {
+                      const fleet = [...(company.fleet || [])];
+                      fleet[idx].batteryMins = e.target.value;
+                      saveFleet(fleet);
+                    }}
+                  />
+                  <Input
+                    label="Max Speed (mph)"
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 36"
+                    value={drone.maxSpeedMph ?? ''}
+                    onChange={(e) => {
+                      const fleet = [...(company.fleet || [])];
+                      fleet[idx].maxSpeedMph = e.target.value;
+                      saveFleet(fleet);
+                    }}
+                  />
+                </div>
+
                 <div className="flex gap-3 pt-4 border-t border-slate-800">
-                  <Button variant="secondary" className="flex-1 py-4 text-xs" onClick={() => { onSaveFleet?.(company.fleet); setEditingDrone(null); }}>
+                  <Button variant="secondary" className="flex-1 py-4 text-xs" onClick={() => {
+                    if (editOriginalId && drone.id && drone.id !== editOriginalId) {
+                      onRenameAircraft?.(editOriginalId, drone.id);
+                    }
+                    onSaveFleet?.(company.fleet);
+                    setEditingDrone(null);
+                    setEditOriginalId(null);
+                  }}>
                     <Save size={14} /> Save & Close
                   </Button>
                   <Button

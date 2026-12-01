@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, Eye, EyeOff, Lock, Trash2, Users, Download } from 'lucide-react';
+import { BarChart3, Eye, EyeOff, Lock, Trash2, Users, Download, MapPin, CheckSquare } from 'lucide-react';
 import { collection, deleteDoc, doc, getDocs, query, where } from 'firebase/firestore';
 import { Button, FormCard, Input, Select } from './ui/components';
 import { updateProfileName, updateUserPassword } from '../services/authService.js';
@@ -19,7 +19,7 @@ const TIME_ZONES = [
 const normalizeTenantId = (value) => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
 const makeJoinCode = () => Math.random().toString(36).slice(2, 8).toUpperCase();
 
-const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUser, tenantId, subscription, notify, onPasswordChanged, onProfileNameChanged, onSubscriptionChanged, tenantData }) => {
+const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUser, tenantId, subscription, notify, onPasswordChanged, onProfileNameChanged, onSubscriptionChanged, staleCompletionCandidates, onApplyStaleCompletionFixes, staleAircraftIdCandidates, onApplyAircraftIdCleanup, tenantData }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState(customUser?.username || '');
   const [oldPassword, setOldPassword] = useState('');
@@ -32,6 +32,26 @@ const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUse
   const [teamLoading, setTeamLoading] = useState(false);
   const canManageCompany = customUser?.role === 'Manager';
   const roleLabel = `${customUser?.role || 'User'} Name`;
+  const [selectedStaleIds, setSelectedStaleIds] = useState([]);
+
+  useEffect(() => {
+    setSelectedStaleIds((prev) => prev.filter((id) => (staleCompletionCandidates || []).some((c) => c.workOrder.id === id)));
+  }, [staleCompletionCandidates]);
+
+  const toggleStaleSelection = (id) => {
+    setSelectedStaleIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const [selectedAircraftLogIds, setSelectedAircraftLogIds] = useState([]);
+
+  useEffect(() => {
+    setSelectedAircraftLogIds((prev) => prev.filter((id) => (staleAircraftIdCandidates || []).some((c) => c.log.id === id)));
+  }, [staleAircraftIdCandidates]);
+
+  const toggleAircraftLogSelection = (id) => {
+    setSelectedAircraftLogIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
 
   const baseIncludedDrones = 2;
   const fleetCount = Array.isArray(company?.fleet) ? company.fleet.length : 0;
@@ -243,7 +263,47 @@ const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUse
                 value={company.address || ''}
                 onChange={(e) => setCompany({ ...company, address: e.target.value })}
               />
+              {company.address && (
+                <button
+                  type="button"
+                  className="mt-2 flex items-center gap-2 px-3 py-2 rounded-xl border border-[#9cd33b]/50 text-[#9cd33b] text-[10px] font-black uppercase tracking-widest bg-slate-900 hover:bg-slate-800 transition"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=us&addressdetails=1&q=${encodeURIComponent(company.address)}`, { headers: { 'Accept': 'application/json', 'User-Agent': 'SprayOps/1.0' } });
+                      const data = await res.json();
+                      if (data && data.length > 0) {
+                        // Prefer results with house_number for street-level accuracy
+                        const best = data.find(r => r.address?.house_number) || data[0];
+                        setCompany({ ...company, defaultLat: parseFloat(best.lat).toFixed(6), defaultLon: parseFloat(best.lon).toFixed(6) });
+                        notify(`Base set to: ${best.display_name.split(',').slice(0, 3).join(',')}`, 'success');
+                      } else {
+                        notify('Address not found. Try a more specific address or enter coordinates manually.', 'error');
+                      }
+                    } catch {
+                      notify('Geocoding failed. Check your connection.', 'error');
+                    }
+                  }}
+                >
+                  <MapPin size={12} /> Lookup Coordinates from Address
+                </button>
+              )}
             </div>
+            <Input
+              label="Base Latitude"
+              type="number"
+              step="any"
+              placeholder="e.g. 40.1164"
+              value={company.defaultLat || ''}
+              onChange={(e) => setCompany({ ...company, defaultLat: e.target.value })}
+            />
+            <Input
+              label="Base Longitude"
+              type="number"
+              step="any"
+              placeholder="e.g. -88.2434"
+              value={company.defaultLon || ''}
+              onChange={(e) => setCompany({ ...company, defaultLon: e.target.value })}
+            />
             <Input
               label="Pilot Join Code"
               value={company.pilotJoinCode || ''}
@@ -289,6 +349,102 @@ const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUse
               <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">{teamMembers.length} member{teamMembers.length !== 1 ? 's' : ''}</p>
             </div>
           )}
+        </FormCard>
+      )}
+
+      {canManageCompany && staleCompletionCandidates && staleCompletionCandidates.length > 0 && (
+        <FormCard
+          title="Sync Work Order Status"
+          icon={CheckSquare}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (selectedStaleIds.length === 0) return notify('Select at least one work order to update.', 'error');
+            onApplyStaleCompletionFixes(selectedStaleIds);
+            setSelectedStaleIds([]);
+          }}
+          submitLabel={`Apply Selected (${selectedStaleIds.length})`}
+        >
+          <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-3">
+            These work orders have a matching mission log but are still not marked Completed in the Work Order Archive. Review and confirm before applying — only the status field is changed, nothing is deleted.
+          </p>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setSelectedStaleIds(
+                selectedStaleIds.length === staleCompletionCandidates.length
+                  ? []
+                  : staleCompletionCandidates.map((c) => c.workOrder.id)
+              )}
+              className="text-[9px] font-black uppercase tracking-widest text-[#9cd33b] hover:underline"
+            >
+              {selectedStaleIds.length === staleCompletionCandidates.length ? 'Deselect All' : 'Select All'}
+            </button>
+            {staleCompletionCandidates.map(({ workOrder, matchedLog, matchType }) => (
+              <label key={workOrder.id} className="flex items-start gap-3 bg-slate-950 border border-slate-800 p-4 rounded-2xl min-w-0 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedStaleIds.includes(workOrder.id)}
+                  onChange={() => toggleStaleSelection(workOrder.id)}
+                  className="mt-1 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-black text-slate-200 truncate">{workOrder.title || workOrder.customer || 'Untitled Work Order'}</p>
+                  <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest truncate">
+                    {workOrder.customer} • {workOrder.date || 'no date'} • {workOrder.acres || 0} ac • current status: {workOrder.status}
+                  </p>
+                  <p className="text-[9px] text-slate-600 font-bold uppercase tracking-widest truncate">
+                    Matched mission log: {matchedLog.customer} • {matchedLog.date} • {matchedLog.treatedAcreage || matchedLog.totalAcreage || 0} ac ({matchType})
+                  </p>
+                </div>
+              </label>
+            ))}
+          </div>
+        </FormCard>
+      )}
+
+      {canManageCompany && staleAircraftIdCandidates && staleAircraftIdCandidates.length > 0 && (
+        <FormCard
+          title="Clean Up Aircraft IDs"
+          icon={CheckSquare}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (selectedAircraftLogIds.length === 0) return notify('Select at least one mission log to clean up.', 'error');
+            onApplyAircraftIdCleanup(selectedAircraftLogIds);
+            setSelectedAircraftLogIds([]);
+          }}
+          submitLabel={`Apply Selected (${selectedAircraftLogIds.length})`}
+        >
+          <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-3">
+            These mission logs still carry an old, renamed aircraft N-number alongside the current one (usually from re-selecting an aircraft after renaming it). Review and confirm to remove only the outdated ID.
+          </p>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setSelectedAircraftLogIds(
+                selectedAircraftLogIds.length === staleAircraftIdCandidates.length
+                  ? []
+                  : staleAircraftIdCandidates.map((c) => c.log.id)
+              )}
+              className="text-[9px] font-black uppercase tracking-widest text-[#9cd33b] hover:underline"
+            >
+              {selectedAircraftLogIds.length === staleAircraftIdCandidates.length ? 'Deselect All' : 'Select All'}
+            </button>
+            {staleAircraftIdCandidates.map(({ log, orphanedIds, validSelectedIds }) => (
+              <label key={log.id} className="flex items-start gap-3 bg-slate-950 border border-slate-800 p-4 rounded-2xl min-w-0 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedAircraftLogIds.includes(log.id)}
+                  onChange={() => toggleAircraftLogSelection(log.id)}
+                  className="mt-1 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-black text-slate-200 truncate">{log.customer || 'Unknown Customer'} • {log.date}</p>
+                  <p className="text-[9px] text-red-400 font-bold uppercase tracking-widest truncate">Will remove: {orphanedIds.join(', ')}</p>
+                  <p className="text-[9px] text-[#9cd33b] font-bold uppercase tracking-widest truncate">Will keep: {validSelectedIds.join(', ')}</p>
+                </div>
+              </label>
+            ))}
+          </div>
         </FormCard>
       )}
 

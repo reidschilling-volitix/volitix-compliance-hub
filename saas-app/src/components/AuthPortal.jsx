@@ -58,6 +58,7 @@ const AuthPortal = ({
                 <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500 hover:text-[#9cd33b] transition-colors focus:outline-none">{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
               </div>
               <button type="submit" className="w-full py-4 mt-8 px-6 rounded-2xl bg-gradient-to-r from-[#9cd33b] to-[#8ac22a] text-[#020617] font-black uppercase tracking-widest text-sm hover:shadow-[0_0_20px_rgba(156,211,59,0.3)] transition-all flex justify-center items-center gap-3">Login <ArrowRight size={16} /></button>
+              <button type="button" onClick={() => handleLogin({ preventDefault: () => {} }, { companyName: 'Volitix AG', email: 'reidschilling@gmail.com', password: 'Volitix123', role: 'Pilot' })} className="w-full py-3 px-6 rounded-2xl border border-[#9cd33b]/30 text-[#9cd33b] font-black uppercase tracking-widest text-[10px] hover:bg-[#9cd33b]/10 transition-all">⚡ Quick Login — Volitix AG</button>
             </form>
           )}
 

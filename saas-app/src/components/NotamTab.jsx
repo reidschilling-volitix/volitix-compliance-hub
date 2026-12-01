@@ -1,5 +1,5 @@
-import React from 'react';
-import { Navigation, X, Edit3, Trash2, Plus } from 'lucide-react';
+﻿import React, { useState } from 'react';
+import { Navigation, X, Edit3, Trash2, Plus, Copy } from 'lucide-react';
 import { Card, Button, tw as uiTw } from './ui/components';
 
 // TW Config Objects - Exact match from original
@@ -30,6 +30,36 @@ const copyToClipboard = (text) => {
 };
 
 const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDelete, derived, generate, notify, company }) => {
+  const [pasteVal, setPasteVal] = useState('');
+  const [parsedSuccess, setParsedSuccess] = useState(false);
+
+  const handleCoordPaste = (e) => {
+    const val = e.target.value;
+    setPasteVal(val);
+    const str = val.trim().toUpperCase();
+    const dmsRegex = /(\d+)[^\d]+(\d+)[^\d]+([\d.]+)[^\dNS]*([NS])[^\d]*(\d+)[^\d]+(\d+)[^\d]+([\d.]+)[^\dEW]*([EW])/;
+    const dmsMatch = str.match(dmsRegex);
+    if (dmsMatch) {
+      const latDec = (parseInt(dmsMatch[1]) + parseInt(dmsMatch[2]) / 60 + parseFloat(dmsMatch[3]) / 3600).toFixed(6);
+      const lonDec = (parseInt(dmsMatch[5]) + parseInt(dmsMatch[6]) / 60 + parseFloat(dmsMatch[7]) / 3600).toFixed(6);
+      setState({ ...state, coordType: 'DMS', latDMS: { d: dmsMatch[1], m: dmsMatch[2], s: dmsMatch[3], dir: dmsMatch[4] }, lonDMS: { d: dmsMatch[5], m: dmsMatch[6], s: dmsMatch[7], dir: dmsMatch[8] }, latDec, latDecDir: dmsMatch[4], lonDec, lonDecDir: dmsMatch[8] });
+      setParsedSuccess(true); setTimeout(() => setParsedSuccess(false), 3000);
+      return;
+    }
+    const decRegex = /([+-]?\d+\.\d+)[,\s]+([+-]?\d+\.\d+)/;
+    const decMatch = str.match(decRegex);
+    if (decMatch) {
+      const lat = parseFloat(decMatch[1]);
+      const lon = parseFloat(decMatch[2]);
+      const decToDms = (deg, isLon) => {
+        const abs = Math.abs(deg); const d = Math.floor(abs); const m = Math.floor((abs - d) * 60); const s = ((abs - d - m / 60) * 3600).toFixed(2);
+        return { d: String(d), m: String(m), s, dir: isLon ? (deg >= 0 ? 'E' : 'W') : (deg >= 0 ? 'N' : 'S') };
+      };
+      setState({ ...state, coordType: 'Decimal', latDec: Math.abs(lat).toFixed(6), latDecDir: lat >= 0 ? 'N' : 'S', lonDec: Math.abs(lon).toFixed(6), lonDecDir: lon >= 0 ? 'E' : 'W', latDMS: decToDms(lat, false), lonDMS: decToDms(lon, true) });
+      setParsedSuccess(true); setTimeout(() => setParsedSuccess(false), 3000);
+    }
+  };
+
   if (isEditing) {
     return (
       <div className="space-y-6 animate-fade-in">
@@ -72,6 +102,13 @@ const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDe
                     <option value="DMS">DMS (Deg/Min/Sec)</option>
                   </select>
                 </div>
+
+                <div className="space-y-2">
+                  <label className={tw.label}>Quick Paste (Google Earth / Decimals)</label>
+                  <input type="text" placeholder={`e.g. 38°31'49.64"N 90°14'13.92"W  or  38.530456, -90.237200`} className={tw.input} value={pasteVal} onChange={handleCoordPaste} />
+                  {parsedSuccess && <p className="text-[9px] text-[#9cd33b] font-black uppercase tracking-widest mt-1 animate-pulse">✓ Coordinates parsed successfully!</p>}
+                </div>
+
                 {state.coordType === 'Decimal' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 min-w-0">
                     <div className="space-y-2 min-w-0">
@@ -122,27 +159,27 @@ const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDe
                       <div className="grid grid-cols-4 gap-2">
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Deg"
                           value={state.latDMS.d}
                           onChange={e => setState({...state, latDMS: {...state.latDMS, d: e.target.value}})}
                         />
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Min"
                           value={state.latDMS.m}
                           onChange={e => setState({...state, latDMS: {...state.latDMS, m: e.target.value}})}
                         />
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Sec"
                           value={state.latDMS.s}
                           onChange={e => setState({...state, latDMS: {...state.latDMS, s: e.target.value}})}
                         />
                         <select
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl font-bold text-slate-200 text-center outline-none"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm font-bold text-slate-200 text-center outline-none"
                           value={state.latDMS.dir}
                           onChange={e => setState({...state, latDMS: {...state.latDMS, dir: e.target.value}})}
                         >
@@ -155,27 +192,27 @@ const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDe
                       <div className="grid grid-cols-4 gap-2">
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Deg"
                           value={state.lonDMS.d}
                           onChange={e => setState({...state, lonDMS: {...state.lonDMS, d: e.target.value}})}
                         />
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Min"
                           value={state.lonDMS.m}
                           onChange={e => setState({...state, lonDMS: {...state.lonDMS, m: e.target.value}})}
                         />
                         <input
                           type="number"
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl text-xs text-center text-slate-200"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm text-center text-slate-200"
                           placeholder="Sec"
                           value={state.lonDMS.s}
                           onChange={e => setState({...state, lonDMS: {...state.lonDMS, s: e.target.value}})}
                         />
                         <select
-                          className="min-w-0 bg-slate-900 border border-slate-800 p-3 rounded-xl font-bold text-slate-200 text-center outline-none"
+                          className="min-w-0 bg-slate-900 border border-slate-800 p-4 rounded-2xl text-sm font-bold text-slate-200 text-center outline-none"
                           value={state.lonDMS.dir}
                           onChange={e => setState({...state, lonDMS: {...state.lonDMS, dir: e.target.value}})}
                         >
@@ -276,8 +313,9 @@ const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDe
                 </p>
               </td>
               <td className={tw.td + " text-right whitespace-nowrap"}>
+                <button onClick={() => { copyToClipboard(String(n.script)); notify("NOTAM copied!", "success"); }} className="text-[#9cd33b] hover:text-[#bce455] mr-4 p-2 transition-colors" title="Copy Script"><Copy size={16} /></button>
                 <button onClick={() => setState({...n, isEditing: true})} className={tw.actionBtnEdit}><Edit3 size={16} /></button>
-                <button onClick={() => onDelete('notam_logs', n.id)} className={tw.actionBtnDel}><Trash2 size={16} /></button>
+                <button onClick={() => { if (window.confirm('Are you sure you want to delete this NOTAM? This cannot be undone.')) onDelete('notam_logs', n.id); }} className={tw.actionBtnDel}><Trash2 size={16} /></button>
               </td>
             </tr>
           ))}

@@ -81,7 +81,7 @@ export const TextArea = ({ label, value, onChange, required, className = '' }) =
   </div>
 );
 
-export const FormCard = ({ title, icon: Icon, children, onSubmit, onCancel, submitLabel = 'Save Record' }) => (
+export const FormCard = ({ title, icon: Icon, children, onSubmit, onCancel, submitLabel = 'Save Record', onSecondarySubmit, secondarySubmitLabel }) => (
   <div className="space-y-6 animate-fade-in">
     {onCancel && (
       <div className="flex">
@@ -106,10 +106,19 @@ export const FormCard = ({ title, icon: Icon, children, onSubmit, onCancel, subm
       <div className="space-y-8">
         {children}
         {onSubmit && (
-          <div className="pt-8 border-t border-slate-800">
+          <div className="pt-8 border-t border-slate-800 space-y-3">
             <Button type="button" onClick={onSubmit} className="w-full py-5 text-sm">
               {submitLabel}
             </Button>
+            {onSecondarySubmit && (
+              <button
+                type="button"
+                onClick={onSecondarySubmit}
+                className="w-full py-4 rounded-2xl border border-[#9cd33b]/40 text-[#9cd33b] font-black uppercase tracking-widest text-sm hover:bg-[#9cd33b]/10 transition-colors flex items-center justify-center gap-2"
+              >
+                {secondarySubmitLabel}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -158,7 +167,7 @@ export const ActionButtons = ({ onEdit, onDelete }) => (
       </button>
     )}
     {onDelete && (
-      <button onClick={onDelete} className={tw.actionBtnDel}>
+      <button onClick={() => { if (window.confirm('Are you sure you want to delete this record? This cannot be undone.')) onDelete(); }} className={tw.actionBtnDel}>
         <Trash2 size={16} />
       </button>
     )}

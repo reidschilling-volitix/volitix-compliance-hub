@@ -1,5 +1,13 @@
-import { Users, FileCode, FileText } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Users, FileCode, FileText, Search } from 'lucide-react';
 import { FormCard, TableCard, Input, Select, TextArea, ActionButtons, Button } from './ui/components';
+
+const formatPhone = (value) => {
+  const digits = value.replace(/\D/g, '').slice(0, 10);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+};
 
 const defaultCustomerState = {
   id: '',
@@ -30,6 +38,18 @@ const CustomersTab = ({
   logs = [],
   company = {}
 }) => {
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((c) =>
+      (c.name || '').toLowerCase().includes(q) ||
+      (c.contactName || '').toLowerCase().includes(q) ||
+      (c.email || '').toLowerCase().includes(q) ||
+      (c.city || '').toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
   const generateClientSummary = async (customer) => {
     const customerLogs = logs.filter(l => l.customer === customer.name);
     if (customerLogs.length === 0) return;
@@ -102,7 +122,7 @@ const CustomersTab = ({
           <Input label="Company/Farm Name" value={state.name} onChange={(e) => setState({ ...state, name: e.target.value })} required />
           <Input label="Contact Name" value={state.contactName} onChange={(e) => setState({ ...state, contactName: e.target.value })} />
           <Input label="Email" type="email" value={state.email} onChange={(e) => setState({ ...state, email: e.target.value })} />
-          <Input label="Phone" value={state.phone} onChange={(e) => setState({ ...state, phone: e.target.value })} />
+          <Input label="Phone" type="tel" placeholder="(555) 123-4567" value={state.phone} onChange={(e) => setState({ ...state, phone: formatPhone(e.target.value) })} />
           <Input label="Address" value={state.address} onChange={(e) => setState({ ...state, address: e.target.value })} />
           <Input label="City" value={state.city} onChange={(e) => setState({ ...state, city: e.target.value })} />
           <Input label="State" value={state.state} onChange={(e) => setState({ ...state, state: e.target.value })} />
@@ -142,6 +162,18 @@ const CustomersTab = ({
       secondaryActionLabel={<span className="flex items-center gap-1"><FileCode size={14} /> Export Invoices</span>}
       onSecondaryAction={onExport}
     >
+      <div className="px-6 py-4 border-b border-slate-800">
+        <div className="relative max-w-sm">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input
+            type="text"
+            placeholder="Search customers..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 pl-9 pr-4 py-2.5 rounded-xl text-xs text-slate-200 outline-none focus:border-[#9cd33b] transition-colors"
+          />
+        </div>
+      </div>
       <table className="w-full text-left min-w-[600px]">
         <thead className="thead">
           <tr>
@@ -151,14 +183,14 @@ const CustomersTab = ({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/40">
-          {items.length === 0 ? (
+          {filtered.length === 0 ? (
             <tr>
               <td colSpan="3" className="p-8 text-center text-slate-500 font-bold uppercase tracking-widest text-[10px]">
-                No customers saved.
+                {search ? 'No matching customers.' : 'No customers saved.'}
               </td>
             </tr>
           ) : (
-            items.map((customer) => (
+            filtered.map((customer) => (
               <tr key={customer.id} className="tr">
                 <td className="td min-w-[200px]">
                   <p className="font-black text-slate-200 text-sm break-words">{String(customer.name)}</p>

@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef, useEffect } from 'react';
-import { Bell, AlertTriangle, Clock, Plane, Award, X, FlaskConical, Wrench } from 'lucide-react';
+import { Bell, AlertTriangle, Clock, Plane, Award, X, FlaskConical, Wrench, CheckCircle } from 'lucide-react';
 
 const daysUntil = (dateStr) => {
   if (!dateStr) return Infinity;
@@ -10,6 +10,9 @@ const daysUntil = (dateStr) => {
 
 const NotificationCenter = ({ certifications = [], subscription, fleetCount = 0, allowedSeats = 0, isManager = false, products = [], equipmentList = [] }) => {
   const [open, setOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('sprayops_dismissed_alerts') || '[]'); } catch { return []; }
+  });
   const ref = useRef(null);
 
   useEffect(() => {
@@ -20,7 +23,18 @@ const NotificationCenter = ({ certifications = [], subscription, fleetCount = 0,
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  const alerts = useMemo(() => {
+  const dismissAlert = (id) => {
+    const next = [...dismissed, id];
+    setDismissed(next);
+    try { localStorage.setItem('sprayops_dismissed_alerts', JSON.stringify(next)); } catch {}
+  };
+
+  const clearAllDismissed = () => {
+    setDismissed([]);
+    try { localStorage.removeItem('sprayops_dismissed_alerts'); } catch {}
+  };
+
+  const allAlerts = useMemo(() => {
     const items = [];
 
     // Cert expiration alerts
@@ -128,6 +142,7 @@ const NotificationCenter = ({ certifications = [], subscription, fleetCount = 0,
     return items;
   }, [certifications, subscription, fleetCount, allowedSeats, isManager, products, equipmentList]);
 
+  const alerts = allAlerts.filter((a) => !dismissed.includes(a.id));
   const criticalCount = alerts.filter((a) => a.type === 'critical').length;
   const totalCount = alerts.length;
 
@@ -176,20 +191,31 @@ const NotificationCenter = ({ certifications = [], subscription, fleetCount = 0,
           <div className="fixed top-0 right-0 z-[9999] h-full w-[400px] max-w-[90vw] bg-white flex flex-col shadow-[-4px_0_30px_rgba(0,0,0,0.3)]" style={{ animation: 'slideInRight 0.2s ease-out' }}>
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 bg-gray-50 shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className={`p-1.5 rounded-lg ${criticalCount > 0 ? 'bg-red-100' : 'bg-amber-100'}`}>
-                  <Bell size={16} className={criticalCount > 0 ? 'text-red-600' : 'text-amber-600'} />
+                <div className={`p-1.5 rounded-lg ${criticalCount > 0 ? 'bg-red-100' : totalCount > 0 ? 'bg-amber-100' : 'bg-green-100'}`}>
+                  {totalCount > 0 ? <Bell size={16} className={criticalCount > 0 ? 'text-red-600' : 'text-amber-600'} /> : <CheckCircle size={16} className="text-green-600" />}
                 </div>
                 <p className="text-sm font-black text-gray-900 uppercase tracking-widest">Alerts ({totalCount})</p>
               </div>
-              <button type="button" onClick={() => setOpen(false)} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors">
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-2">
+                {dismissed.length > 0 && (
+                  <button type="button" onClick={clearAllDismissed} className="text-[9px] font-bold text-blue-500 hover:text-blue-700 uppercase tracking-widest">Restore</button>
+                )}
+                <button type="button" onClick={() => setOpen(false)} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors">
+                  <X size={16} />
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto">
               {alerts.length === 0 ? (
                 <div className="p-10 text-center">
-                  <Bell size={32} className="text-gray-300 mx-auto mb-4" />
-                  <p className="text-xs text-gray-400 font-bold uppercase tracking-widest">All clear — no alerts</p>
+                  <CheckCircle size={32} className="text-green-400 mx-auto mb-4" />
+                  <p className="text-xs text-gray-500 font-bold uppercase tracking-widest">All clear — no active alerts</p>
+                  <p className="text-[10px] text-gray-400 mt-2">Cert expirations, stock levels, and maintenance reminders will appear here.</p>
+                  {dismissed.length > 0 && (
+                    <button type="button" onClick={clearAllDismissed} className="mt-4 text-[10px] font-bold text-blue-500 hover:text-blue-700 uppercase tracking-widest">
+                      Restore {dismissed.length} dismissed alert{dismissed.length !== 1 ? 's' : ''}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="p-3 space-y-2">
@@ -202,6 +228,9 @@ const NotificationCenter = ({ certifications = [], subscription, fleetCount = 0,
                           <p className="text-xs font-black uppercase tracking-wide">{alert.title}</p>
                           <p className="text-[11px] font-semibold mt-1 opacity-75">{alert.detail}</p>
                         </div>
+                        <button type="button" onClick={() => dismissAlert(alert.id)} className="shrink-0 p-1 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-200/60 transition-colors" title="Dismiss">
+                          <X size={14} />
+                        </button>
                       </div>
                     );
                   })}

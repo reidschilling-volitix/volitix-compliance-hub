@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   query,
   setDoc,
   where,
@@ -18,6 +19,22 @@ const docRef = (name, id) => doc(db, ...DATA_ROOT, name, String(id));
 const stripUndefined = (obj) =>
   Object.fromEntries(Object.entries(obj || {}).filter(([, value]) => value !== undefined));
 
+// ---------------------------------------------------------------------------
+// Pending write counter — incremented when a write is issued, decremented
+// when it resolves. Consumers can subscribe via onPendingChange().
+// ---------------------------------------------------------------------------
+let pendingWrites = 0;
+const pendingListeners = new Set();
+
+const incPending = () => { pendingWrites++; pendingListeners.forEach((fn) => fn(pendingWrites)); };
+const decPending = () => { pendingWrites = Math.max(0, pendingWrites - 1); pendingListeners.forEach((fn) => fn(pendingWrites)); };
+
+export const onPendingChange = (fn) => {
+  pendingListeners.add(fn);
+  fn(pendingWrites); // fire immediately with current value
+  return () => pendingListeners.delete(fn);
+};
+
 export const listByTenant = async (collectionName, tenantId) => {
   const q = query(collectionRef(collectionName), where('tenantId', '==', tenantId));
   const snap = await getDocs(q);
@@ -30,14 +47,36 @@ export const upsertTenantRecord = async (collectionName, record) => {
     throw new Error('Record id is required for upsert.');
   }
   const safe = stripUndefined(record);
-  await setDoc(docRef(collectionName, safe.id), safe, { merge: true });
+  incPending();
+  // setDoc returns a promise that resolves when ACK'd by server (or queued locally if offline)
+  setDoc(docRef(collectionName, safe.id), safe, { merge: true })
+    .then(decPending)
+    .catch((err) => { decPending(); console.error('[upsert] sync error', err); });
   return safe;
 };
 
 export const deleteTenantRecord = async (collectionName, id) => {
   if (!id) return;
-  await deleteDoc(docRef(collectionName, id));
+  incPending();
+  deleteDoc(docRef(collectionName, id))
+    .then(decPending)
+    .catch((err) => { decPending(); console.error('[delete] sync error', err); });
 };
+
+// ---------------------------------------------------------------------------
+// Real-time subscription — returns an unsubscribe function.
+// callback receives the full updated array of records for that collection.
+// ---------------------------------------------------------------------------
+export const subscribeToCollection = (collectionName, tenantId, callback) => {
+  const q = query(collectionRef(collectionName), where('tenantId', '==', tenantId));
+  return onSnapshot(q, (snap) => {
+    const records = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    callback(records);
+  }, (err) => {
+    console.error(`[subscribe:${collectionName}] error`, err);
+  });
+};
+
 
 export const loadTenantDataset = async (tenantId) => {
   const collections = [

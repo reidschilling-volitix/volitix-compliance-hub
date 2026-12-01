@@ -2,6 +2,22 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { appId } from '../utils/config';
 import { db } from '../firebase.js';
 
+// Internal accounts that receive unlimited drones and a perpetual free subscription.
+const INTERNAL_TENANTS = new Set(['volitix-ag']);
+
+const internalSubscription = (tenantId) => ({
+  id: tenantId,
+  tenantId,
+  plan: 'enterprise',
+  status: 'active',
+  includedDrones: 9999,
+  extraDrones: 0,
+  billingEmail: '',
+  createdAt: '2024-01-01T00:00:00.000Z',
+  updatedAt: new Date().toISOString(),
+  _internal: true,
+});
+
 const subscriptionDocRef = (tenantId) => doc(db, 'artifacts', appId, 'public', 'data', 'saas_subscriptions', String(tenantId));
 
 const nowIso = () => new Date().toISOString();
@@ -23,6 +39,7 @@ const defaultSubscription = (tenantId) => {
 
 export const getOrCreateSubscription = async (tenantId) => {
   if (!tenantId) throw new Error('tenantId is required');
+  if (INTERNAL_TENANTS.has(String(tenantId).toLowerCase())) return internalSubscription(tenantId);
   const ref = subscriptionDocRef(tenantId);
   try {
     const snap = await getDoc(ref);
@@ -42,6 +59,7 @@ export const getOrCreateSubscription = async (tenantId) => {
 
 export const updateSubscription = async (tenantId, updates) => {
   if (!tenantId) throw new Error('tenantId is required');
+  if (INTERNAL_TENANTS.has(String(tenantId).toLowerCase())) return internalSubscription(tenantId);
   const ref = subscriptionDocRef(tenantId);
   const payload = {
     ...updates,
