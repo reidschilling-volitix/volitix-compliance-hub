@@ -5,23 +5,21 @@ export const UOA_URL = 'https://www.1800wxbrief.com/Website/uoa';
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Format coordinates for wxbrief: compact DMS (e.g., "381319N 0901223W")
-// FAA format: 6 digits for latitude (DDMMSS + N/S), 7 digits for longitude (DDDMMSS + E/W)
+// Format coordinates for wxbrief: DDMMSS.SN DDDMMSS.SW format with decimal seconds
+// Example: 390007.3N0772900.4W (39°00'07.3"N 077°29'00.4"W)
 const formatWxbriefDms = (lat, lon) => {
   const formatDms = (decimal, isLon) => {
     const value = parseFloat(decimal);
     if (!Number.isFinite(value)) return '';
     const abs = Math.abs(value);
-    let totalSec = Math.round(abs * 3600);
-    const deg = Math.floor(totalSec / 3600);
-    totalSec -= deg * 3600;
-    const min = Math.floor(totalSec / 60);
-    const sec = totalSec - min * 60;
+    const deg = Math.floor(abs);
+    const minDecimal = (abs - deg) * 60;
+    const min = Math.floor(minDecimal);
+    const sec = (minDecimal - min) * 60;
     const hemi = isLon ? (value < 0 ? 'W' : 'E') : (value < 0 ? 'S' : 'N');
-    // Compact format: DDMMSS (or DDDMMSS for longitude) + hemisphere
-    return `${String(deg).padStart(isLon ? 3 : 2, '0')}${String(min).padStart(2, '0')}${String(sec).padStart(2, '0')}${hemi}`;
+    return `${String(deg).padStart(isLon ? 3 : 2, '0')}${String(min).padStart(2, '0')}${sec.toFixed(1).padStart(4, '0')}${hemi}`;
   };
-  return `${formatDms(lat, false)} ${formatDms(lon, true)}`;
+  return `${formatDms(lat, false)}${formatDms(lon, true)}`;
 };
 
 // FAA registration number first; falls back to the fleet ID with any "/None" suffix removed.
