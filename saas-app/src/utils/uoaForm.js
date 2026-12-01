@@ -5,6 +5,23 @@ export const UOA_URL = 'https://www.1800wxbrief.com/Website/uoa';
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
+// Format coordinates for wxbrief: DMS with spaces (e.g., "38 13 19 N 90 1 22 W")
+const formatWxbriefDms = (lat, lon) => {
+  const formatDms = (decimal, isLon) => {
+    const value = parseFloat(decimal);
+    if (!Number.isFinite(value)) return '';
+    const abs = Math.abs(value);
+    let totalSec = Math.round(abs * 3600);
+    const deg = Math.floor(totalSec / 3600);
+    totalSec -= deg * 3600;
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec - min * 60;
+    const hemi = isLon ? (value < 0 ? 'W' : 'E') : (value < 0 ? 'S' : 'N');
+    return `${deg} ${min} ${sec} ${hemi}`;
+  };
+  return `${formatDms(lat, false)} ${formatDms(lon, true)}`;
+};
+
 // FAA registration number first; falls back to the fleet ID with any "/None" suffix removed.
 export const getDroneRegistration = (drone, fallbackId = '') =>
   String(drone?.regNo || '').trim().replace(/[^a-z0-9]/gi, '').toUpperCase()
@@ -41,6 +58,7 @@ export const buildUoaFields = (notam, aircraftIds, company) => {
     centerDecimal: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
     centerDecimalSpace: `${lat.toFixed(6)} ${lon.toFixed(6)}`,
     centerDms: `${toFaaDms(lat, false)} ${toFaaDms(lon, true)}`,
+    centerWxbrief: formatWxbriefDms(lat, lon),
     radius: String(notam.radius),
     startDate: start.date,
     startTime: start.time,
@@ -58,7 +76,7 @@ export const buildBookmarkletPayload = (fields) => JSON.stringify({
   altType: fields.altType,
   lower: fields.lower,
   upper: fields.upper,
-  center: fields.centerDms,
+  center: fields.centerWxbrief,
   radius: fields.radius,
   startDate: fields.startDate,
   startTime: fields.startTime,
