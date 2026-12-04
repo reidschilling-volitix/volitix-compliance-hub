@@ -66,7 +66,7 @@ const parseKmlCoords = (kml) => {
   return all;
 };
 
-const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKml, referenceKml, workOrders = [], readOnly = false }) => {
+const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKml, workOrders = [], readOnly = false }) => {
   const mapRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const drawnItemsRef = useRef(null);
@@ -398,10 +398,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
           // Deselect previous
           if (selectedLayerRef.current && selectedLayerRef.current !== layer) {
             if (editingVerticesRef.current) {
-              // Re-enable map dragging
-              if (mapInstanceRef.current) {
-                mapInstanceRef.current.dragging.enable();
-              }
               selectedLayerRef.current.editing?.disable();
               editingVerticesRef.current = false;
               setEditingVertices(false);
@@ -423,10 +419,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
         if (entry.type === 'add') {
           if (selectedLayerRef.current === entry.layer) {
             if (editingVerticesRef.current) {
-              // Re-enable map dragging
-              if (mapInstanceRef.current) {
-                mapInstanceRef.current.dragging.enable();
-              }
               entry.layer.editing?.disable();
               editingVerticesRef.current = false;
               setEditingVertices(false);
@@ -457,15 +449,7 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
           entry.layers.forEach((l) => {
             drawnItems.removeLayer(l);
             if (selectedLayerRef.current === l) {
-              if (editingVerticesRef.current) {
-                // Re-enable map dragging
-                if (mapInstanceRef.current) {
-                  mapInstanceRef.current.dragging.enable();
-                }
-                l.editing?.disable();
-                editingVerticesRef.current = false;
-                setEditingVertices(false);
-              }
+              if (editingVerticesRef.current) { l.editing?.disable(); editingVerticesRef.current = false; setEditingVertices(false); }
               l.setStyle({ weight: 3, dashArray: null, fillOpacity: 0.2 });
               selectedLayerRef.current = null;
               setSelectedLayerId(null);
@@ -556,12 +540,7 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
 
       const lat = parseFloat(initialLat);
       const lon = parseFloat(initialLon);
-      // Non-editable outline so the user can see where the logged field sits while drawing.
-      const referenceRings = parseKmlCoords(referenceKml);
-      referenceRings.forEach((pts) => L.polygon(pts, { color: '#ffffff', weight: 2, dashArray: '6 4', fill: false, interactive: false }).addTo(map));
-      if (referenceRings.length > 0 && drawnItems.getLayers().length === 0) {
-        map.fitBounds(L.latLngBounds(referenceRings.flat()), { padding: [40, 40] });
-      } else if (!isNaN(lat) && !isNaN(lon)) {
+      if (!isNaN(lat) && !isNaN(lon)) {
         map.setView([lat, lon], 16);
       } else if (!initialKml || drawnItems.getLayers().length === 0) {
         map.setView([39.82, -98.57], 5);
@@ -591,7 +570,7 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
         drawnItemsRef.current = null;
       }
     };
-  }, [open, initialLat, initialLon, initialKml, referenceKml, recalcAcreage, readOnly]);
+  }, [open, initialLat, initialLon, initialKml, recalcAcreage, readOnly]);
 
   // Build chemical color map (stable across renders)
   const chemColorMap = useRef({});
@@ -679,10 +658,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
     if (!selectedLayerRef.current) return;
     const layer = selectedLayerRef.current;
     if (!layer.editing) layer.editing = new L.Edit.Poly(layer);
-    // Disable map dragging to allow vertex dragging
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.dragging.disable();
-    }
     layer.editing.enable();
     layer.setStyle({ weight: 2, dashArray: '6 4', fillOpacity: 0.25 });
     editingVerticesRef.current = true;
@@ -696,10 +671,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
 
   const doneVertexEdit = useCallback(() => {
     if (!selectedLayerRef.current) return;
-    // Re-enable map dragging
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.dragging.enable();
-    }
     selectedLayerRef.current.editing?.disable();
     selectedLayerRef.current.setStyle({ weight: 4, dashArray: '8 4', fillOpacity: 0.3 });
     editingVerticesRef.current = false;
@@ -710,10 +681,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
   const deselectPolygon = useCallback(() => {
     if (!selectedLayerRef.current) return;
     if (editingVerticesRef.current) {
-      // Re-enable map dragging
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.dragging.enable();
-      }
       selectedLayerRef.current.editing?.disable();
       editingVerticesRef.current = false;
       setEditingVertices(false);
@@ -727,10 +694,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
     if (!drawnItemsRef.current || !selectedLayerRef.current) return;
     const layer = selectedLayerRef.current;
     if (editingVerticesRef.current) {
-      // Re-enable map dragging
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.dragging.enable();
-      }
       layer.editing?.disable();
       editingVerticesRef.current = false;
       setEditingVertices(false);
@@ -760,10 +723,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
 
     // Finalize any active vertex editing
     if (selectedLayerRef.current && editingVerticesRef.current) {
-      // Re-enable map dragging
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.dragging.enable();
-      }
       selectedLayerRef.current.editing?.disable();
       editingVerticesRef.current = false;
       setEditingVertices(false);
@@ -821,10 +780,6 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
   const clearAll = () => {
     if (selectedLayerRef.current) {
       if (editingVerticesRef.current) {
-        // Re-enable map dragging
-        if (mapInstanceRef.current) {
-          mapInstanceRef.current.dragging.enable();
-        }
         selectedLayerRef.current.editing?.disable();
         editingVerticesRef.current = false;
         setEditingVertices(false);
