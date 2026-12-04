@@ -349,39 +349,22 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
         rectangleDrawRef.current = new L.Draw.Rectangle(map, { shapeOptions: shapeOpts });
       }
 
-      // Hide midpoint markers (ghost dots between vertices) and attach single-click-delete to real vertices
+      // Style leaflet-draw edit handles: corners are real vertices (have _index); midpoints
+      // (no _index until dragged) are small hollow dots that insert a vertex when dragged.
+      // Corner click-to-delete is handled natively by leaflet-draw.
       const hideMidpointMarkers = (layer) => {
         if (!layer?.editing?._markerGroup) return;
         layer.editing._markerGroup.eachLayer((marker) => {
           const el = marker.getElement?.() || marker._icon;
           if (!el) return;
-          if (marker._middleLeft !== undefined || marker._middleRight !== undefined) {
-            // Midpoint — hide and disable interaction
-            el.style.opacity = '0';
-            el.style.pointerEvents = 'none';
+          if (marker._index === undefined) {
+            el.classList.add('vertex-midpoint');
+            el.style.cursor = 'copy';
           } else {
-            // Real vertex — attach single-click delete
-            el.style.cursor = 'pointer';
-            if (!marker._deleteClickBound) {
-              marker._deleteClickBound = true;
-              marker.on('click', (ev) => {
-                L.DomEvent.stopPropagation(ev);
-                const current = layer.getLatLngs()[0];
-                if (current.length <= 3) return;
-                const ml = marker.getLatLng();
-                const idx = current.findIndex((ll) =>
-                  Math.abs(ll.lat - ml.lat) < 1e-9 && Math.abs(ll.lng - ml.lng) < 1e-9
-                );
-                if (idx === -1) return;
-                current.splice(idx, 1);
-                layer.setLatLngs([current]);
-                layer.editing.disable();
-                layer.editing.enable();
-                setTimeout(() => hideMidpointMarkers(layer), 50);
-                recalcAcreage();
-              });
-            }
+            el.classList.remove('vertex-midpoint');
+            el.style.cursor = '';
           }
+          el.style.opacity = '';
         });
       };
       hideMidpointMarkersRef.current = hideMidpointMarkers;
@@ -663,10 +646,13 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
     editingVerticesRef.current = true;
     setEditingVertices(true);
     setTimeout(() => hideMidpointMarkersRef.current?.(layer), 50);
-    layer.on('edit', () => {
-      recalcAcreage();
-      setTimeout(() => hideMidpointMarkersRef.current?.(layer), 50);
-    });
+    if (!layer._vertexEditHandler) {
+      layer._vertexEditHandler = () => {
+        recalcAcreage();
+        setTimeout(() => hideMidpointMarkersRef.current?.(layer), 50);
+      };
+      layer.on('edit', layer._vertexEditHandler);
+    }
   }, [recalcAcreage]);
 
   const doneVertexEdit = useCallback(() => {
@@ -963,7 +949,7 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
               <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[1000] bg-slate-900/95 backdrop-blur-sm border border-amber-500/30 rounded-lg px-3 py-1.5 flex items-center gap-2 shadow-xl pointer-events-auto">
                 {editingVertices ? (
                   <>
-                    <span className="text-[10px] text-amber-400 font-bold shrink-0">Drag to move · Click vertex to delete</span>
+                    <span className="text-[10px] text-amber-400 font-bold shrink-0">Drag corners to move · Drag a small dot to add a point · Click a corner to delete</span>
                     <button type="button" onClick={doneVertexEdit}
                       className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#9cd33b]/20 border border-[#9cd33b]/40 text-[9px] text-[#9cd33b] font-bold hover:bg-[#9cd33b]/30 transition-colors">
                       <CheckCheck size={10} /> Done

@@ -19,26 +19,31 @@
   background: #f59e0b !important;
   border: 2px solid #fff !important;
   box-shadow: 0 0 8px rgba(0,0,0,0.6) !important;
-  cursor: pointer !important;
-  transition: transform 0.1s, background 0.1s !important;
+  cursor: grab !important;
+  pointer-events: auto !important;
+  touch-action: none;
 }
+/* Never set transform here — Leaflet positions markers with it */
 .leaflet-editing-icon:hover {
-  transform: scale(1.4) !important;
   background: #ef4444 !important;
 }
 .leaflet-editing-icon:active {
   cursor: grabbing !important;
   background: #ef4444 !important;
-  transform: scale(1.5) !important;
+}
+/* Midpoint handles: smaller hollow dots — drag one to add a new vertex there */
+.leaflet-editing-icon.vertex-midpoint {
+  width: 12px !important;
+  height: 12px !important;
+  margin-left: -6px !important;
+  margin-top: -6px !important;
+  background: rgba(255,255,255,0.85) !important;
+  border: 2px solid #f59e0b !important;
+  opacity: 0.9 !important;
 }
 /* Hide the native leaflet-draw toolbar — replaced by our custom tool palette */
 .leaflet-draw.leaflet-control {
   display: none !important;
-}
-/* Midpoint ghost handles — hidden (we suppress them in JS too) */
-.leaflet-div-icon.leaflet-editing-icon {
-  opacity: 0;
-  pointer-events: none !important;
 }
 
 /* Utility classes from original */
