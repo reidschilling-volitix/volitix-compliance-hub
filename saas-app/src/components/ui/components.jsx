@@ -1,4 +1,6 @@
-import { Edit3, Trash2, Plus, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Edit3, Trash2, Plus, X, Search, ChevronDown } from 'lucide-react';
 
 export const tw = {
   input: "w-full bg-slate-950/50 border border-slate-800 p-4 rounded-2xl text-sm text-slate-200 outline-none focus:border-[#9cd33b]/60 focus:ring-4 focus:ring-[#9cd33b]/10 focus:bg-slate-900 transition-all duration-300 min-w-0 shadow-inner",
@@ -15,8 +17,8 @@ export const tw = {
   actionBtnDel: "text-red-500 hover:text-red-400 p-2 transition-colors"
 };
 
-export const Card = ({ children, className = '' }) => (
-  <div className={`glass-card p-8 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.25)] backdrop-blur-md relative overflow-hidden ${className}`}>
+export const Card = ({ children, className = '', ...props }) => (
+  <div className={`glass-card p-8 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.25)] backdrop-blur-md relative overflow-hidden ${className}`} {...props}>
     <div className="absolute top-0 left-0 w-full h-px bg-gradient-to-r from-transparent via-slate-600/30 to-transparent"></div>
     {children}
   </div>
@@ -39,7 +41,7 @@ export const Button = ({ children, onClick, variant = 'primary', className = '',
 };
 
 export const Input = ({ label, value, onChange, type = 'text', required, rightElement, className = '' }) => (
-  <div className={`space-y-2 min-w-0 group ${className}`}>
+  <div className={`space-y-2 min-w-0 group ${className}`} onClick={(e) => e.stopPropagation()}>
     {label && <label className={tw.label}>{label}</label>}
     <div className="relative">
       <input
@@ -55,7 +57,7 @@ export const Input = ({ label, value, onChange, type = 'text', required, rightEl
 );
 
 export const Select = ({ label, value, onChange, required, children, className = '' }) => (
-  <div className={`space-y-2 min-w-0 group ${className}`}>
+  <div className={`space-y-2 min-w-0 group ${className}`} onClick={(e) => e.stopPropagation()}>
     {label && <label className={tw.label}>{label}</label>}
     <select
       value={value}
@@ -68,8 +70,89 @@ export const Select = ({ label, value, onChange, required, children, className =
   </div>
 );
 
+// Searchable replacement for the customer <select>; renders its list in a portal so card overflow can't clip it.
+export const CustomerSelect = ({ label, value, onChange, customers = [], onAddNew, required, className = '', buttonClassName = '', placeholder = 'Select Customer...' }) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [rect, setRect] = useState(null);
+  const btnRef = useRef(null);
+  const popRef = useRef(null);
+
+  const close = () => { setOpen(false); setSearch(''); };
+  const toggle = () => {
+    if (open) return close();
+    setRect(btnRef.current.getBoundingClientRect());
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => { if (!popRef.current?.contains(e.target) && !btnRef.current?.contains(e.target)) close(); };
+    const onScroll = (e) => { if (!popRef.current?.contains(e.target)) close(); };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [open]);
+
+  const q = search.trim().toLowerCase();
+  const matches = customers.filter((c) => String(c.name || '').toLowerCase().includes(q));
+  const pick = (name) => { onChange(name); close(); };
+
+  return (
+    <div className={`space-y-2 min-w-0 group ${className}`}>
+      {label && <label className={tw.label}>{label}</label>}
+      <button ref={btnRef} type="button" onClick={toggle} className={`${tw.input} font-bold flex items-center justify-between gap-2 text-left ${buttonClassName}`}>
+        <span className={`truncate ${value ? '' : 'text-slate-500'}`}>{value || placeholder}</span>
+        <ChevronDown size={14} className="shrink-0 text-slate-500" />
+      </button>
+      {required && <input tabIndex={-1} required value={value || ''} onChange={() => {}} className="absolute opacity-0 pointer-events-none h-0 w-0" aria-hidden="true" />}
+      {open && rect && createPortal(
+        <div
+          ref={popRef}
+          style={{ position: 'fixed', top: rect.bottom + 4, left: rect.left, width: rect.width, zIndex: 10001 }}
+          className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-2 animate-fade-in"
+        >
+          <div className="relative mb-2">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              autoFocus
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') close();
+                if (e.key === 'Enter') { e.preventDefault(); if (matches[0]) pick(matches[0].name); }
+              }}
+              placeholder="Search customers..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 outline-none focus:border-[#9cd33b]/60"
+            />
+          </div>
+          <div className="max-h-56 overflow-y-auto">
+            {matches.length === 0 && <p className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase tracking-widest">No matches</p>}
+            {matches.map((c) => (
+              <button key={c.id} type="button" onClick={() => pick(c.name)} className={`w-full text-left px-3 py-2 rounded-lg text-xs font-bold truncate hover:bg-slate-800 ${c.name === value ? 'text-[#9cd33b]' : 'text-slate-200'}`}>
+                {String(c.name)}
+              </button>
+            ))}
+          </div>
+          {onAddNew && (
+            <button type="button" onClick={() => { onAddNew(); close(); }} className="w-full text-left px-3 py-2 mt-1 border-t border-slate-800 text-xs font-black text-[#9cd33b] hover:bg-slate-800 rounded-lg">
+              + Create New Customer
+            </button>
+          )}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+};
+
 export const TextArea = ({ label, value, onChange, required, className = '' }) => (
-  <div className={`space-y-2 min-w-0 group ${className}`}>
+  <div className={`space-y-2 min-w-0 group ${className}`} onClick={(e) => e.stopPropagation()}>
     {label && <label className={tw.label}>{label}</label>}
     <textarea
       value={value}
@@ -82,7 +165,7 @@ export const TextArea = ({ label, value, onChange, required, className = '' }) =
 );
 
 export const FormCard = ({ title, icon: Icon, children, onSubmit, onCancel, submitLabel = 'Save Record', onSecondarySubmit, secondarySubmitLabel }) => (
-  <div className="space-y-6 animate-fade-in">
+  <div className="flex flex-col items-start space-y-6 animate-fade-in min-w-0">
     {onCancel && (
       <div className="flex">
         <button
@@ -127,7 +210,7 @@ export const FormCard = ({ title, icon: Icon, children, onSubmit, onCancel, subm
 );
 
 export const TableCard = ({ title, icon: Icon, children, actionLabel, onAction, secondaryActionLabel, onSecondaryAction }) => (
-  <div className="space-y-8 animate-fade-in">
+  <div className="flex flex-col items-start space-y-8 animate-fade-in min-w-0">
     <Card className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 !p-6 border-[#9cd33b]/20">
       <div className="flex items-center gap-5 min-w-0 flex-1">
         <div className="p-4 bg-gradient-to-br from-[#9cd33b]/20 to-[#9cd33b]/5 border border-[#9cd33b]/30 rounded-[1.5rem] text-[#9cd33b] shrink-0 shadow-[0_0_15px_rgba(156,211,59,0.15)]">
