@@ -278,6 +278,13 @@ function App() {
 
   useEffect(() => onPendingChange(setPendingWrites), []);
 
+  // Reset scroll when navigating between tabs
+  useEffect(() => {
+    const mainElement = document.querySelector('main');
+    if (mainElement) mainElement.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }, [activeTab]);
+
   const [workOrders, setWorkOrders] = useState([
     {
       id: 'w1',
@@ -2019,12 +2026,12 @@ function App() {
                 className={`w-full flex items-center justify-center ${!sidebarCollapsed ? 'lg:justify-start' : ''} ${sidebarCollapsed ? 'p-2.5' : 'p-3.5'} rounded-2xl transition-all duration-300 min-w-0 group relative ${
                   activeTab === t.id
                     ? 'bg-gradient-to-r from-[#9cd33b] to-[#8ac22a] text-[#020617] shadow-[0_0_20px_rgba(156,211,59,0.3)] font-black'
-                    : 'hover:bg-slate-800/50 text-slate-400 hover:text-slate-200'
+                    : 'hover:bg-slate-800/50 text-slate-300 hover:text-slate-100'
                 }`}
               >
                 <span className="relative shrink-0">
                   <Icon size={18} className={`transition-transform duration-300 ${activeTab === t.id ? 'scale-110' : 'group-hover:scale-110'}`} />
-                  {workOrderBadge > 0 && activeTab !== t.id && (
+                  {sidebarCollapsed && workOrderBadge > 0 && activeTab !== t.id && (
                     <span className="absolute -top-1.5 -right-1.5 min-w-[14px] h-[14px] px-[3px] bg-amber-500 text-[#020617] text-[8px] font-black rounded-full flex items-center justify-center leading-none">
                       {workOrderBadge > 9 ? '9+' : workOrderBadge}
                     </span>
