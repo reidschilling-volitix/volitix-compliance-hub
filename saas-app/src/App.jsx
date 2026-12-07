@@ -1,6 +1,6 @@
 // Build: 2026-04-20
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck, CalendarDays, Send, Cloud, Users, FlaskConical, Plane, Award, Wrench, FileText, Navigation, FileBarChart, Settings2, User, X, LogOut, AlertTriangle, Activity, Search, Sun, Moon, Menu, ChevronsLeft, ChevronsRight, Briefcase, Mail, Wifi, WifiOff } from 'lucide-react';
+import { ShieldCheck, CalendarDays, Send, Cloud, Users, FlaskConical, Plane, Award, Wrench, FileText, Navigation, FileBarChart, Settings2, User, X, LogOut, AlertTriangle, Activity, Search, Sun, Moon, Menu, ChevronsLeft, ChevronsRight, Briefcase, Mail, Wifi, WifiOff, Presentation } from 'lucide-react';
 import { signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import Dashboard from './components/Dashboard.jsx';
@@ -17,6 +17,7 @@ import SmartRouteTab from './components/SmartRouteTab.jsx';
 import WorkOrdersTab from './components/WorkOrdersTab.jsx';
 import FleetTab from './components/FleetTab.jsx';
 import FaaReportTab from './components/FaaReportTab.jsx';
+import CustomerReportTab from './components/CustomerReportTab.jsx';
 import SettingsTab from './components/SettingsTab.jsx';
 import ActivityLogTab from './components/ActivityLogTab.jsx';
 import NotificationCenter from './components/NotificationCenter.jsx';
@@ -26,19 +27,36 @@ import { findUserForPasswordReset, loginUser, registerUser, registerManager, res
 import { getOrCreateSubscription } from './services/subscriptionService.js';
 import { deleteTenantRecord, loadTenantDataset, onPendingChange, subscribeToCollection, upsertTenantRecord } from './services/tenantDataService.js';
 import { appId } from './utils/config';
+import { splitMultiPolygonField } from './utils/geometry';
+import { buildFlightLogBackfill } from './utils/flightLogBackfill';
 import { auth, db } from './firebase.js';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+
+const DEFAULT_PFC_ITEMS = [
+  { label: 'Battery fully charged & secured', done: true },
+  { label: 'Propellers inspected, no damage', done: true },
+  { label: 'Spray system primed & calibrated', done: true },
+  { label: 'GPS / RTK signal verified', done: true },
+  { label: 'Airspace authorization confirmed', done: true },
+  { label: 'Wind within operational limits', done: true },
+  { label: 'Emergency procedures reviewed', done: true },
+  { label: 'Observers & crew briefed', done: true },
+];
 
 const defaultLogState = {
   isEditing: false,
   workOrderId: '',
   workOrderIds: [],
+  originalWorkOrderStatuses: {},
   date: new Date().toLocaleDateString('en-CA'),
   startTime: '08:00',
   endTime: '10:00',
   selectedAircraft: [],
+  picName: '',
   customer: '',
   locationName: '',
+  operatingCity: '',
+  operatingState: '',
   totalAcreage: '',
   treatedAcreage: '',
   whatWasTreated: 'Corn',
@@ -68,14 +86,21 @@ const defaultLogState = {
   temp: '',
   tempUnit: 'F',
   humidity: '',
-  incidents: 'None',
-  damageDescription: '',
+  takeoffLandingDamage: 'None',
+  takeoffLandingDamageDetails: '',
+  equipmentMalfunction: 'None',
+  equipmentMalfunctionCategories: [],
+  equipmentMalfunctionDetails: '',
+  lostLinkEventCount: '0',
+  lostLinkDurationMinutes: '0',
+  lostLinkDetails: '',
   flightTimeValue: '',
   flightTimeUnit: 'Hours',
   flightTimeMinutes: '',
   kmlData: null,
   kmlFileName: '',
-  attachedNotam: ''
+  attachedNotam: '',
+  checklist: DEFAULT_PFC_ITEMS.map((item) => ({ ...item })),
 };
 
 const normalizeCompanyKey = (value) => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '-');
@@ -197,6 +222,7 @@ function App() {
   const kmlRef = useRef(null);
   const overCapToastShownRef = useRef(false);
   const missionSavingRef = useRef(false);
+  const flightLogBackfillTenantRef = useRef('');
 
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('sprayops-theme') || 'dark';
@@ -515,6 +541,29 @@ function App() {
     });
   };
 
+  useEffect(() => {
+    if (!currentTenantId || flightLogBackfillTenantRef.current === currentTenantId || tenantLogs.length === 0) return;
+    flightLogBackfillTenantRef.current = currentTenantId;
+    let cancelled = false;
+
+    const backfill = async () => {
+      const updates = await buildFlightLogBackfill(tenantLogs, company.fleet || []);
+      if (cancelled || updates.length === 0) return;
+
+      const updateIds = new Set(updates.map((log) => log.id));
+      setLogs((prev) => prev.map((log) => updateIds.has(log.id) ? updates.find((item) => item.id === log.id) : log));
+      updates.forEach((log) => persistRecord('flight_logs', log));
+      notify(`Updated ${updates.length} stored mission log${updates.length === 1 ? '' : 's'} with default FAA fields.`, 'success');
+    };
+
+    backfill().catch((error) => {
+      console.error('Flight log FAA backfill failed:', error);
+      notify('Some FAA log defaults could not be updated.', 'error');
+    });
+
+    return () => { cancelled = true; };
+  }, [currentTenantId, tenantLogs, company.fleet]);
+
   const logActivity = (action, detail, { collection, recordId, snapshot } = {}) => {
     const entry = {
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -772,6 +821,17 @@ function App() {
     notify('Logged out successfully.', 'info');
   };
 
+  // Mirrors the splitMultiPolygonField expansion used when building the mission form's
+  // sourceFields, so a work order's original (pre-split) field ids can be matched against
+  // the split sub-field ids that mission logs actually reference in sourceFieldIds.
+  const expandWorkOrderFieldIds = (workOrder) => {
+    const rawFields = Array.isArray(workOrder?.fields) ? workOrder.fields : [];
+    return rawFields
+      .flatMap((field, index) => splitMultiPolygonField({ ...field, id: field.id || field._fid || `${workOrder.id}-field-${index + 1}` }))
+      .map((field) => field.id || field._fid)
+      .filter(Boolean);
+  };
+
   const handleAddCustomer = (customerData) => {
     const uname = customUser?.username || '';
     const newCustomer = stampTenant({ ...customerData, id: `c-${Date.now()}`, createdBy: uname });
@@ -795,8 +855,8 @@ function App() {
     const isMerged = jobs.length > 1;
     const sourceFields = jobs.flatMap((item) => (
       Array.isArray(item.fields) && item.fields.length > 0
-        ? item.fields.map((field, index) => ({ ...field, id: field.id || field._fid || `${item.id}-field-${index + 1}`, name: field.name || `${item.title || item.customer || 'Field'} ${index + 1}` }))
-        : [{ id: `${item.id}-field-1`, name: item.locationName || item.title || item.customer || 'Field', acres: item.acres, kmlData: item.kmlData, kmlFileName: item.kmlFileName, finalLat: item.finalLat || item.latDec, finalLon: item.finalLon || item.lonDec }]
+        ? item.fields.flatMap((field, index) => splitMultiPolygonField({ ...field, id: field.id || field._fid || `${item.id}-field-${index + 1}`, name: field.name || `${item.title || item.customer || 'Field'} ${index + 1}` }))
+        : splitMultiPolygonField({ id: `${item.id}-field-1`, name: item.locationName || item.title || item.customer || 'Field', acres: item.acres, kmlData: item.kmlData, kmlFileName: item.kmlFileName, finalLat: item.finalLat || item.latDec, finalLon: item.finalLon || item.lonDec })
     ));
     const mappedFields = sourceFields.filter((field) => field.kmlData || (field.finalLat && field.finalLon) || (field.latDec && field.lonDec));
     const centeredFields = mappedFields.filter((field) => !Number.isNaN(parseFloat(field.finalLat || field.latDec)) && !Number.isNaN(parseFloat(field.finalLon || field.lonDec)));
@@ -808,6 +868,26 @@ function App() {
       : (job.chemical || '');
     const combinedAcres = sourceFields.reduce((sum, field) => sum + (parseFloat(field.acres) || 0), 0) || jobs.reduce((sum, item) => sum + (parseFloat(item.acres) || 0), 0);
     const combinedTitle = jobs.map((j) => j.title || j.customer).filter(Boolean).join(' + ');
+
+    // Opening a work order (or merged batch of work orders) for logging optimistically marks it/them
+    // Completed right away so the Work Order Archive reflects it; cancelling without saving reverts this.
+    // Excluded: per-field jobs from the "Log Fields" bulk queue, since only one of several fields is
+    // done at that point — marking Completed there would be wrong even after a real save.
+    const canOptimisticallyComplete = jobs.every((j) => !j.isFieldLog && (!Array.isArray(j.fields) || j.fields.length <= 1));
+    let originalWorkOrderStatuses = {};
+    if (canOptimisticallyComplete) {
+      const idsToFlip = jobs.map((j) => j.id).filter(Boolean);
+      idsToFlip.forEach((id) => {
+        const existing = tenantWorkOrders.find((w) => w.id === id);
+        if (existing && existing.status !== 'Completed') originalWorkOrderStatuses[id] = existing.status;
+      });
+      if (Object.keys(originalWorkOrderStatuses).length > 0) {
+        const idSet = new Set(Object.keys(originalWorkOrderStatuses));
+        setTenantWorkOrders((prev) => prev.map((w) => (idSet.has(w.id) ? { ...w, status: 'Completed' } : w)));
+        notify(`${idSet.size} work order${idSet.size === 1 ? '' : 's'} marked Completed — will revert if you close without saving.`, 'success');
+      }
+    }
+
     setMissionState({
       ...defaultLogState,
       ...sharedSettings,
@@ -815,6 +895,7 @@ function App() {
       id: `log-${Date.now()}`,
       workOrderId: job.id || '',
       workOrderIds: jobs.map((j) => j.id).filter(Boolean),
+      originalWorkOrderStatuses,
       sourceFieldIds: mappedFields.map((field) => field.id).filter(Boolean),
       isFieldLog: !!job.isFieldLog,
       activeSourceFieldId: job.isFieldLog ? (mappedFields[0]?.id || '') : 'all',
@@ -859,7 +940,8 @@ function App() {
   };
 
   const startFieldMissionQueue = (workOrder) => {
-    const fields = Array.isArray(workOrder?.fields) ? workOrder.fields : [];
+    const rawFields = Array.isArray(workOrder?.fields) ? workOrder.fields : [];
+    const fields = rawFields.flatMap((field, index) => splitMultiPolygonField({ ...field, id: field.id || field._fid || `${workOrder.id}-field-${index + 1}` }));
     if (fields.length === 0) return handleLogMission(workOrder);
     const fieldJobs = fields.map((field, index) => ({
       ...workOrder,
@@ -1068,13 +1150,19 @@ function App() {
     });
   };
 
-  const handleMissionSubmit = (e, newCustData, newProdData, sendEmail = false) => {
+  const handleMissionSubmit = async (e, newCustData, newProdData, sendEmail = false) => {
     if (e && e.preventDefault) e.preventDefault();
 
     // Guard against double-submission (e.g., double-click or onCancel race)
     if (missionSavingRef.current) return;
     missionSavingRef.current = true;
     window.setTimeout(() => { missionSavingRef.current = false; }, 1500);
+
+    if (!missionState.picName) {
+      notify('A Pilot-in-Command must be assigned before saving a mission.', 'error');
+      missionSavingRef.current = false;
+      return;
+    }
 
     let c = missionState.customer;
     if (newCustData && newCustData.name) {
@@ -1137,11 +1225,29 @@ function App() {
       chemical: p,
       chemicals,
     };
+    // Never persist the sub-log group builder state onto a saved log — otherwise re-opening
+    // that log for a simple edit later would re-trigger the multi-entry creation branch below
+    // and duplicate every sub log instead of updating the one record being edited.
+    delete finalState.fieldLogGroups;
+    // Never persist the creation-time work-order-revert map — otherwise re-opening a saved,
+    // already-completed log for a later edit and cancelling would revert its work order to
+    // whatever status it had before this log was first saved.
+    delete finalState.originalWorkOrderStatuses;
+
+    // Editing an already-saved log should always update that single record in place.
+    const isUpdate = !!missionState.id && logs.some((l) => l.id === missionState.id);
 
     const fieldLogGroups = Array.isArray(missionState.fieldLogGroups) ? missionState.fieldLogGroups : [];
     if (fieldLogGroups.length > 0) {
-      if (fieldLogGroups.some((group) => !group.date || !group.startTime)) {
-        notify('Each sub log requires a date and start time.', 'error');
+      if (fieldLogGroups.some((group) => !group.date || !group.startTime || !(group.selectedAircraft || []).length)) {
+        notify('Each log requires a date, start time, and aircraft assignment.', 'error');
+        return;
+      }
+      const sourceFieldIds = new Set((missionState.sourceFieldIds || (missionState.sourceFields || []).map((field) => field.id)).filter(Boolean));
+      const groupedFieldIds = new Set(fieldLogGroups.flatMap((group) => group.fieldIds || []).filter(Boolean));
+      const unassignedFieldCount = [...sourceFieldIds].filter((id) => !groupedFieldIds.has(id)).length;
+      if (isUpdate && unassignedFieldCount > 0) {
+        notify(`Assign all ${sourceFieldIds.size} source fields to sub-logs before replacing this saved log. ${unassignedFieldCount} remain unassigned.`, 'error');
         return;
       }
       const entries = fieldLogGroups.map((group, index) => {
@@ -1153,7 +1259,7 @@ function App() {
         const lon = parseFloat(group.lonDec) * (group.lonDecDir === 'W' ? -1 : 1);
         return {
           ...finalState,
-          id: `log-${Date.now()}-${index}`,
+          id: isUpdate ? (fieldLogGroups.length === 1 ? missionState.id : `${missionState.id}-${group.id}`) : `log-${Date.now()}-${index}`,
           date: group.date,
           startTime: group.startTime,
           endTime: group.endTime || group.startTime,
@@ -1166,7 +1272,9 @@ function App() {
           kmlData: group.kmlData,
           kmlFileName: `${group.fieldName} boundaries`,
           sourceFieldIds: group.fieldIds,
+          sourceFields: (missionState.sourceFields || []).filter((field) => (group.fieldIds || []).includes(field.id)),
           isFieldLog: true,
+          selectedAircraft: group.selectedAircraft,
           latDec: group.latDec,
           lonDec: group.lonDec,
           latDecDir: group.latDecDir,
@@ -1179,14 +1287,31 @@ function App() {
           temp: group.temp,
           tempUnit: group.tempUnit,
           humidity: group.humidity,
+          windMax: group.windMax,
+          windGust: group.windGust,
+          windGustOnSite: group.windGustOnSite,
+          windSpeedText: group.windSpeedText,
+          windDirectionText: group.windDirectionText,
+          tempText: group.tempText,
+          humidityText: group.humidityText,
+          wxSource: group.wxSource,
+          wxKey: group.wxKey,
         };
       });
-      setLogs((prev) => [...entries, ...prev]);
-      entries.forEach((entry) => persistRecord('flight_logs', entry));
+      try {
+        await Promise.all(entries.map((entry) => upsertTenantRecord('flight_logs', entry)));
+        if (isUpdate && !entries.some((entry) => entry.id === missionState.id)) await deleteTenantRecord('flight_logs', missionState.id);
+      } catch (err) {
+        notify(isUpdate
+          ? `Sub-log save failed; the original log was kept. ${err.message}`
+          : `Sub-log save failed. ${err.message}`, 'error');
+        return;
+      }
+      setLogs((prev) => [...entries, ...prev.filter((log) => !isUpdate || log.id !== missionState.id)]);
       const allNewFieldIds = new Set(entries.flatMap((entry) => entry.sourceFieldIds || []));
       const completedWorkOrderIds = (missionState.workOrderIds || []).filter((workOrderId) => {
         const workOrder = tenantWorkOrders.find((item) => item.id === workOrderId);
-        const allFieldIds = (workOrder?.fields || []).map((field) => field.id || field._fid).filter(Boolean);
+        const allFieldIds = expandWorkOrderFieldIds(workOrder);
         const priorFieldIds = logs.filter((log) => log.workOrderId === workOrderId).flatMap((log) => log.sourceFieldIds || []);
         return allFieldIds.length === 0 || allFieldIds.every((id) => allNewFieldIds.has(id) || priorFieldIds.includes(id));
       });
@@ -1236,8 +1361,11 @@ function App() {
     // Use the existing ID if editing a saved log, or the pre-assigned new-log ID.
     const logId = missionState.id || `log-${Date.now()}`;
     const logEntry = { ...finalState, id: logId };
-    // If missionState had an ID coming in, treat as update; otherwise it's a new create.
-    const isUpdate = !!missionState.id;
+    if (Array.isArray(missionState.sourceFields) && missionState.sourceFields.length > 0) {
+      logEntry.sourceFields = missionState.sourceFields;
+      logEntry.sourceFieldIds = missionState.sourceFieldIds || missionState.sourceFields.map((field) => field.id).filter(Boolean);
+      logEntry.isFieldLog = !!missionState.isFieldLog;
+    }
     // Capture before-snapshot for revert
     const beforeFlight = isUpdate ? (logs.find((l) => l.id === logId) || null) : null;
 
@@ -1263,7 +1391,7 @@ function App() {
     const completedWorkOrderIds = linkedWorkOrderIds.filter((workOrderId) => {
       if (!missionState.isFieldLog) return true;
       const workOrder = tenantWorkOrders.find((item) => item.id === workOrderId);
-      const fieldIds = (workOrder?.fields || []).map((field) => field.id || field._fid).filter(Boolean);
+      const fieldIds = expandWorkOrderFieldIds(workOrder);
       if (fieldIds.length === 0) return true;
       const loggedFieldIds = new Set([
         ...logs.filter((log) => log.workOrderId === workOrderId).flatMap((log) => log.sourceFieldIds || []),
@@ -1403,6 +1531,22 @@ function App() {
     setNotamState(defaultNotamState);
     notify('NOTAM archived successfully.', 'success');
     logActivity('create', `NOTAM ${notamState.notamNumber} archived`, { collection: 'notam_logs', recordId: newNotam.id });
+  };
+
+  const handleNotamCreateBubble = (record) => {
+    const newNotam = { ...stampTenant(record), id: `notam-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+    setNotams((prev) => [newNotam, ...prev]);
+    persistRecord('notam_logs', newNotam);
+    logActivity('create', `NOTAM bubble drafted (${(record.workOrderIds || []).length} jobs)`, { collection: 'notam_logs', recordId: newNotam.id });
+    return newNotam;
+  };
+
+  const handleNotamPatch = (id, patch) => {
+    const existing = notams.find((n) => n.id === id);
+    if (!existing) return;
+    const updated = { ...existing, ...patch };
+    setNotams((prev) => prev.map((n) => (n.id === id ? updated : n)));
+    persistRecord('notam_logs', updated);
   };
 
   const handleCustomerSubmit = () => {
@@ -1560,9 +1704,27 @@ function App() {
     }
   };
 
+  // Lets the ledger table assign/change aircraft on a saved log without opening the full edit form
+  const handleAssignAircraftToLog = (logId, selectedAircraft) => {
+    setLogs((prev) => prev.map((l) => {
+      if (l.id !== logId) return l;
+      const updated = { ...l, selectedAircraft };
+      persistRecord('flight_logs', updated);
+      return updated;
+    }));
+  };
+
+  const handleAssignPicToLog = (logId, picName) => {
+    setLogs((prev) => prev.map((log) => {
+      if (log.id !== logId) return log;
+      const updated = { ...log, picName };
+      persistRecord('flight_logs', updated);
+      return updated;
+    }));
+  };
+
   const handleCompanySettingsSave = async (event) => {
     event?.preventDefault();
-
     if (customUser?.role !== 'Manager') {
       notify('Only managers can update company settings.', 'error');
       return;
@@ -1630,7 +1792,8 @@ function App() {
       { id: 'maintenance', icon: Wrench, label: 'Maintenance' },
       { id: 'log', icon: FileText, label: 'Mission Log' },
       { id: 'notam', icon: Navigation, label: 'NOTAM Tool' },
-      { id: 'faa-report', icon: FileBarChart, label: 'FAA Report' }
+      { id: 'faa-report', icon: FileBarChart, label: 'FAA Report' },
+      { id: 'customer-report', icon: Presentation, label: 'Customer Report' }
     ] : []),
     ...(userRole === 'Manager' ? [{ id: 'activity', icon: Activity, label: 'Activity Log' }] : []),
     { id: 'settings', icon: Settings2, label: 'Settings' }
@@ -1950,6 +2113,12 @@ function App() {
               certifications={tenantCertifications}
               subscription={subscription}
               onNavigate={setActiveTab}
+              workOrders={tenantWorkOrders}
+              notams={tenantNotams}
+              tzOffset={company.timezone}
+              onLogMission={handleLogMission}
+              onBulkQueue={startBulkMissionQueue}
+              onNotamPatch={handleNotamPatch}
             />
           )}
           {activeTab === 'customers' && (
@@ -2015,6 +2184,8 @@ function App() {
           {activeTab === 'schedule' && (
             <div className="max-w-6xl mx-auto w-full h-full flex flex-col">
               <ScheduleTab
+                notams={tenantNotams}
+                tzOffset={company.timezone}
                 workOrders={tenantWorkOrders}
                 setWorkOrders={setTenantWorkOrders}
                 customers={tenantCustomers}
@@ -2050,7 +2221,9 @@ function App() {
           )}
           {activeTab === 'smart-route' && (
             <div className="max-w-6xl mx-auto w-full">
-              <SmartRouteTab workOrders={tenantWorkOrders} notify={notify} defaultLat={company.defaultLat} defaultLon={company.defaultLon} fleet={company.fleet || []} setWorkOrders={setTenantWorkOrders} onComplete={handleSmartRouteComplete} />
+              <ErrorBoundary>
+                <SmartRouteTab workOrders={tenantWorkOrders} notify={notify} defaultLat={company.defaultLat} defaultLon={company.defaultLon} fleet={company.fleet || []} setWorkOrders={setTenantWorkOrders} onComplete={handleSmartRouteComplete} />
+              </ErrorBoundary>
             </div>
           )}
           {activeTab === 'work-orders' && (
@@ -2064,12 +2237,17 @@ function App() {
                 onLogFields={userRole !== 'Dispatcher' ? startFieldMissionQueue : undefined}
                 teamMembers={teamMembers}
                 customUser={customUser}
+                defaultLat={company.defaultLat}
+                defaultLon={company.defaultLon}
+                notams={tenantNotams}
+                tzOffset={company.timezone}
               />
             </div>
           )}
           {activeTab === 'log' && (
             <MissionLogTab
               logs={userLogs}
+              currentTenantId={currentTenantId}
               notams={tenantNotams}
               fleet={company.fleet || []}
               customers={tenantCustomers}
@@ -2080,9 +2258,13 @@ function App() {
               setState={setMissionState}
               defaultState={defaultLogState}
               onCancel={() => {
-                const dirty = missionState.customer || missionState.totalAcreage || missionState.chemical;
-                if (dirty) {
-                  if (window.confirm('Save changes before closing?')) { handleMissionSubmit(); return; }
+                // X always discards — no save prompt. Revert any work order optimistically marked
+                // Completed when it was opened for logging, since nothing here gets saved.
+                const revertMap = missionState.originalWorkOrderStatuses || {};
+                const revertIds = Object.keys(revertMap);
+                if (revertIds.length > 0) {
+                  setTenantWorkOrders((prev) => prev.map((w) => (revertMap[w.id] !== undefined ? { ...w, status: revertMap[w.id] } : w)));
+                  notify(`Discarded — ${revertIds.length} work order${revertIds.length === 1 ? '' : 's'} reverted to its prior status.`, 'info');
                 }
                 setBulkMissionQueue([]);
                 setMissionState(defaultLogState);
@@ -2091,6 +2273,8 @@ function App() {
               onBulkQueue={startBulkMissionQueue}
               workOrders={tenantWorkOrders.filter((w) => w.status !== 'Completed')}
               onDelete={handleDelete}
+              onAssignAircraft={handleAssignAircraftToLog}
+              onAssignPic={handleAssignPicToLog}
               kmlRef={kmlRef}
               handleKml={handleKmlUpload}
               notify={notify}
@@ -2115,6 +2299,10 @@ function App() {
               generate={generateNotamScript}
               notify={notify}
               company={company}
+              workOrders={tenantWorkOrders}
+              exemptionNo={(certifications.find((c) => c.name === 'FAA 44807') || {}).licenseNumber || company.exemption || ''}
+              onCreateBubble={handleNotamCreateBubble}
+              onPatch={handleNotamPatch}
             />
           )}
           {activeTab === 'faa-report' && (
@@ -2132,6 +2320,16 @@ function App() {
               faaReports={tenantFaaReports}
               setFaaReports={setTenantFaaReports}
               onDelete={handleDelete}
+            />
+          )}
+          {activeTab === 'customer-report' && (
+            <CustomerReportTab
+              company={company}
+              customers={tenantCustomers}
+              logs={tenantLogs}
+              products={tenantProducts}
+              currentTenantId={currentTenantId}
+              notify={notify}
             />
           )}
           {activeTab === 'activity' && (

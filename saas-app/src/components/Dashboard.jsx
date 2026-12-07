@@ -1,6 +1,7 @@
 import { useMemo, useState, useCallback } from 'react';
 import { Plane, User, History, AlertTriangle, Award, CheckCircle, Clock, TrendingUp, MapPin, BarChart3, Plus, FileText, CalendarDays, Users, X } from 'lucide-react';
 import { Card } from './ui/components';
+import { getNotamAgenda, FILING_LABELS } from '../utils/notamAgenda';
 
 const daysUntil = (dateStr) => {
   if (!dateStr) return Infinity;
@@ -9,7 +10,16 @@ const daysUntil = (dateStr) => {
   return Math.ceil((d - new Date()) / 86400000);
 };
 
-const Dashboard = ({ fleet = [], company = {}, customUser = {}, logs = [], maintRecords = [], certifications = [], subscription, onNavigate }) => {
+const Dashboard = ({ fleet = [], company = {}, customUser = {}, logs = [], maintRecords = [], certifications = [], subscription, onNavigate, workOrders = [], notams = [], tzOffset, onLogMission, onBulkQueue, onNotamPatch }) => {
+  const agenda = useMemo(() => getNotamAgenda(workOrders, notams, tzOffset), [workOrders, notams, tzOffset]);
+  const needsLog = useMemo(() => {
+    const cutoff = new Date(Date.now() - 30 * 86400000).toLocaleDateString('en-CA');
+    const norm = (s) => (s || '').trim().toLowerCase();
+    return workOrders.filter((w) => w.status === 'Completed' && w.date && w.date >= cutoff && !logs.some((l) =>
+      l.workOrderId === w.id || (Array.isArray(l.workOrderIds) && l.workOrderIds.includes(w.id)) || (norm(l.customer) === norm(w.customer) && l.date === w.date)
+    ));
+  }, [workOrders, logs]);
+
   const isManager = customUser?.role === 'Manager';
 
   // --- Cert expiration alerts ---
@@ -112,6 +122,75 @@ const Dashboard = ({ fleet = [], company = {}, customUser = {}, logs = [], maint
           </div>
         </div>
       </Card>
+
+      {/* Action items: NOTAM filing, NOTAM cancellations, logs to finish */}
+      {(agenda.rows.length > 0 || agenda.toCancel.length > 0 || needsLog.length > 0) && (
+        <Card className="space-y-5 border-[#9cd33b]/20">
+          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Action Items</p>
+
+          {agenda.rows.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">NOTAMs to file (COA: 24 to 72 hours ahead)</p>
+              {agenda.rows.map((r) => {
+                const tone = !r.window ? 'text-slate-400' : r.window.state === 'open' ? 'text-[#9cd33b]' : r.window.state === 'late' ? 'text-red-400' : 'text-amber-400';
+                return (
+                  <div key={r.date} className="flex flex-wrap items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-slate-200 uppercase">{new Date(`${r.date}T12:00:00`).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} · {r.jobCount} job{r.jobCount === 1 ? '' : 's'}</p>
+                      <p className={`text-[10px] font-bold ${tone}`}>
+                        {r.unroutedCount > 0
+                          ? `${r.unroutedCount} not routed yet. Generate crew routes first.`
+                          : r.pendingCount === 0
+                            ? 'All NOTAMs created.'
+                            : `${r.pendingCount} NOTAM${r.pendingCount === 1 ? '' : 's'} to file. ${FILING_LABELS[r.window.state]}${r.window.state === 'open' ? `, by ${r.window.deadline.toLocaleString()}` : r.window.state === 'early' ? `, opens ${r.window.opensAt.toLocaleString()}` : ''}.`}
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => onNavigate?.(r.unroutedCount > 0 ? 'smart-route' : 'notam')} className="text-[10px] font-black uppercase tracking-widest text-[#9cd33b] hover:text-[#bce455] shrink-0">
+                      {r.unroutedCount > 0 ? 'Open Smart Route' : 'Open NOTAMs'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {agenda.toCancel.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">NOTAMs to cancel (all jobs finished)</p>
+              {agenda.toCancel.map((n) => (
+                <div key={n.id} className="flex flex-wrap items-center justify-between gap-3 bg-amber-950/20 border border-amber-500/30 rounded-xl px-4 py-3">
+                  <p className="text-xs font-black text-slate-200 uppercase">{n.notamNumber || 'Draft'} · {n.radius} NM · {n.workOrderIds.length} job{n.workOrderIds.length === 1 ? '' : 's'} done</p>
+                  <button
+                    type="button"
+                    onClick={() => { if (window.confirm('Mark cancelled here. You still need to cancel it with Flight Service (1-877-487-6867 or 1800wxbrief). Continue?')) onNotamPatch?.(n.id, { status: 'Cancelled' }); }}
+                    className="text-[10px] font-black uppercase tracking-widest text-amber-400 hover:text-amber-300 shrink-0"
+                  >
+                    Mark cancelled
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {needsLog.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Completed, mission log still to enter</p>
+                {onBulkQueue && needsLog.length > 1 && (
+                  <button type="button" onClick={() => onBulkQueue(needsLog)} className="text-[10px] font-black uppercase tracking-widest text-[#9cd33b] hover:text-[#bce455]">Log all {needsLog.length}</button>
+                )}
+              </div>
+              {needsLog.slice(0, 8).map((w) => (
+                <div key={w.id} className="flex flex-wrap items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
+                  <p className="text-xs font-black text-slate-200 uppercase truncate">{w.title || w.customer || 'Untitled'} · {w.date}{w.completedTime ? ` · done ${w.completedTime}` : ''}</p>
+                  <button type="button" onClick={() => onLogMission?.(w)} className="text-[10px] font-black uppercase tracking-widest text-[#9cd33b] hover:text-[#bce455] shrink-0">Log mission</button>
+                </div>
+              ))}
+              {needsLog.length > 8 && <p className="text-[9px] text-slate-500 font-bold">+{needsLog.length - 8} more</p>}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Trial Banner */}
       {trialDaysLeft !== null && isManager && (
@@ -229,7 +308,7 @@ const Dashboard = ({ fleet = [], company = {}, customUser = {}, logs = [], maint
               const vals = monthlyTrends.map((m) => m[chart.field]);
               const maxVal = Math.max(...vals, 1);
               const total = vals.reduce((s, v) => s + v, 0);
-              const avg = vals.length > 0 ? total / vals.filter(v => v > 0).length || 0 : 0;
+              const avg = vals.length > 0 ? total / vals.length : 0;
               // Trend: compare last 2 months
               const last = vals[vals.length - 1] || 0;
               const prev = vals[vals.length - 2] || 0;
