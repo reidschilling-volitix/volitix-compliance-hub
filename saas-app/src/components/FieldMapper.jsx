@@ -80,7 +80,7 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
   const polygonDrawRef = useRef(null);   // L.Draw.Polygon instance
   const rectangleDrawRef = useRef(null); // L.Draw.Rectangle instance
   const makeEditableRef = useRef(null);
-  const hideMidpointMarkersRef = useRef(null);
+  const styleVertexMarkersRef = useRef(null);
   const undoStackRef = useRef([]);
   const redoStackRef = useRef([]);
   const undoRef = useRef(null);
@@ -349,25 +349,16 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
         rectangleDrawRef.current = new L.Draw.Rectangle(map, { shapeOptions: shapeOpts });
       }
 
-      // Style leaflet-draw edit handles: corners are real vertices (have _index); midpoints
-      // (no _index until dragged) are small hollow dots that insert a vertex when dragged.
-      // Corner click-to-delete is handled natively by leaflet-draw.
-      const hideMidpointMarkers = (layer) => {
-        if (!layer?.editing?._markerGroup) return;
-        layer.editing._markerGroup.eachLayer((marker) => {
-          const el = marker.getElement?.() || marker._icon;
-          if (!el) return;
-          if (marker._index === undefined) {
-            el.classList.add('vertex-midpoint');
-            el.style.cursor = 'copy';
-          } else {
-            el.classList.remove('vertex-midpoint');
-            el.style.cursor = '';
-          }
-          el.style.opacity = '';
+      // Leaflet Draw stores marker groups on its individual vertex handlers.
+      const styleVertexMarkers = (layer) => {
+        layer.editing?._verticesHandlers?.forEach((handler) => {
+          handler._markerGroup?.eachLayer((marker) => {
+            const el = marker.getElement();
+            if (el) el.classList.toggle('vertex-midpoint', marker._index === undefined);
+          });
         });
       };
-      hideMidpointMarkersRef.current = hideMidpointMarkers;
+      styleVertexMarkersRef.current = styleVertexMarkers;
 
       // Make a polygon selectable (not auto-editing)
       const makeEditable = (layer) => {
@@ -645,11 +636,11 @@ const FieldMapper = ({ open, onClose, onApply, initialLat, initialLon, initialKm
     layer.setStyle({ weight: 2, dashArray: '6 4', fillOpacity: 0.25 });
     editingVerticesRef.current = true;
     setEditingVertices(true);
-    setTimeout(() => hideMidpointMarkersRef.current?.(layer), 50);
+    styleVertexMarkersRef.current?.(layer);
     if (!layer._vertexEditHandler) {
       layer._vertexEditHandler = () => {
         recalcAcreage();
-        setTimeout(() => hideMidpointMarkersRef.current?.(layer), 50);
+        setTimeout(() => styleVertexMarkersRef.current?.(layer), 0);
       };
       layer.on('edit', layer._vertexEditHandler);
     }
