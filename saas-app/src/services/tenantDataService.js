@@ -48,19 +48,28 @@ export const upsertTenantRecord = async (collectionName, record) => {
   }
   const safe = stripUndefined(record);
   incPending();
-  // setDoc returns a promise that resolves when ACK'd by server (or queued locally if offline)
-  setDoc(docRef(collectionName, safe.id), safe, { merge: true })
-    .then(decPending)
-    .catch((err) => { decPending(); console.error('[upsert] sync error', err); });
-  return safe;
+  try {
+    await setDoc(docRef(collectionName, safe.id), safe, { merge: true });
+    return safe;
+  } catch (err) {
+    console.error('[upsert] sync error', err);
+    throw err;
+  } finally {
+    decPending();
+  }
 };
 
 export const deleteTenantRecord = async (collectionName, id) => {
   if (!id) return;
   incPending();
-  deleteDoc(docRef(collectionName, id))
-    .then(decPending)
-    .catch((err) => { decPending(); console.error('[delete] sync error', err); });
+  try {
+    await deleteDoc(docRef(collectionName, id));
+  } catch (err) {
+    console.error('[delete] sync error', err);
+    throw err;
+  } finally {
+    decPending();
+  }
 };
 
 // ---------------------------------------------------------------------------

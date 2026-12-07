@@ -1266,7 +1266,7 @@ const MissionLogTab = ({ logs, notams, fleet, customers, products, crops, workOr
             <th className={tw.th + " cursor-pointer select-none hover:text-slate-200 transition-colors"} onClick={() => toggleSort('customer')}>Fleet / Client<SortIcon field="customer" /></th>
             <th className={tw.th}>PIC</th>
             <th className={tw.th + " cursor-pointer select-none hover:text-slate-200 transition-colors"} onClick={() => toggleSort('chemical')}>Product / Location<SortIcon field="chemical" /></th>
-            <th className={tw.th + " text-right"}>Audit</th>
+            <th className={tw.th + " text-right"}>Status</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/40">

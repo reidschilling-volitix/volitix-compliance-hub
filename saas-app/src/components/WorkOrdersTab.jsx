@@ -820,7 +820,7 @@ const WorkOrdersTab = ({ workOrders, setWorkOrders, notify, onLogMission, onBulk
                     )}
                   </div>
                   {/* Mobile info */}
-                  <div className="md:hidden col-span-1 flex flex-wrap gap-2 text-[9px] text-slate-500 font-mono">
+                  <div className="md:hidden flex flex-wrap gap-2 text-[9px] text-slate-500 font-mono">
                     {wo.customer && <span>{wo.customer}</span>}
                     {wo.date && <span>· {wo.date}</span>}
                     {wo.acres && <span>· {Number(wo.acres).toFixed(2)} AC</span>}

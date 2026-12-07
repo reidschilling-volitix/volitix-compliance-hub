@@ -5,7 +5,7 @@ import {
   MAX_BUBBLE_NM, DEFAULT_PRE_MIN, DEFAULT_POST_MIN,
   planBubblesFromRoutes, getJobCoverage, toFaaDms, formatFaaUtc, formatReadableUtc, buildBubbleScript,
 } from '../utils/notamPlanner';
-import { UOA_URL, BOOKMARKLET_HREF, buildUoaFields, buildBookmarkletPayload } from '../utils/uoaForm';
+import { UOA_URL, BOOKMARKLET_HREF, DEFAULT_WXBRIEF_COA, buildUoaFields, buildBookmarkletPayload } from '../utils/uoaForm';
 import { getFilingWindow, FILING_LABELS } from '../utils/notamAgenda';
 
 const inputCls = 'w-full bg-slate-950/50 border border-slate-800 p-3 rounded-xl text-xs text-slate-200 outline-none focus:border-[#9cd33b]/60';
@@ -15,7 +15,7 @@ const copyText = async (text) => {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; }
 };
 
-const FilePanel = ({ notam, company, exemptionNo, onPatch, notify, workOrders }) => {
+const FilePanel = ({ notam, company, exemptionNo, onPatch, onDelete, notify, workOrders }) => {
   const [confirmation, setConfirmation] = useState(notam.notamNumber || '');
   const start = notam.windowStartUtc ? new Date(notam.windowStartUtc) : null;
   const end = notam.windowEndUtc ? new Date(notam.windowEndUtc) : null;
@@ -34,7 +34,9 @@ const FilePanel = ({ notam, company, exemptionNo, onPatch, notify, workOrders })
     const ids = (workOrders || []).filter((w) => (notam.workOrderIds || []).includes(w.id)).flatMap((w) => w.selectedAircraft || []);
     return [...new Set(ids)];
   }, [notam, workOrders]);
-  const uoa = buildUoaFields(notam, aircraftIds, company, exemptionNo);
+  const [coaId, setCoaId] = useState(() => { try { return localStorage.getItem('sprayops.wxbriefCoa') || ''; } catch (_) { return ''; } });
+  const updateCoa = (v) => { setCoaId(v); try { localStorage.setItem('sprayops.wxbriefCoa', v.trim()); } catch (_) { /* storage unavailable */ } };
+  const uoa = buildUoaFields(notam, aircraftIds, company, coaId.trim() || DEFAULT_WXBRIEF_COA);
   const bookmarkletRef = useRef(null);
   useEffect(() => { bookmarkletRef.current?.setAttribute('href', BOOKMARKLET_HREF); }, []);
 
@@ -72,13 +74,17 @@ const FilePanel = ({ notam, company, exemptionNo, onPatch, notify, workOrders })
         <ol className="text-[10px] text-slate-400 list-decimal pl-4 space-y-1">
           <li>Once: drag <a ref={bookmarkletRef} onClick={(e) => e.preventDefault()} className="px-2 py-0.5 rounded bg-[#9cd33b] text-[#020617] font-black cursor-grab no-underline">SprayOps Fill</a> to your bookmarks bar, or copy its code with the button below and save it as a bookmark URL.</li>
           <li>Click Copy for form here, then open the UOA form while signed in.</li>
-          <li>Click the SprayOps Fill bookmark, review every field, then press Submit yourself.</li>
+          <li>Click the SprayOps Fill bookmark, review every field (especially Center Point and COA Identifier), then press Submit yourself.</li>
         </ol>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-[10px] font-black uppercase text-slate-400" htmlFor={`coa-${notam.id}`}>wxbrief COA Identifier</label>
+          <input id={`coa-${notam.id}`} value={coaId} onChange={(e) => updateCoa(e.target.value)} placeholder={DEFAULT_WXBRIEF_COA} className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200" />
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" onClick={async () => notify(await copyText(buildBookmarkletPayload(uoa)) ? 'Form data copied. Open the UOA form and click SprayOps Fill.' : 'Copy failed.', 'success')}><Copy size={12} /> Copy for form</Button>
           <Button type="button" variant="secondary" onClick={async () => notify(await copyText(BOOKMARKLET_HREF) ? 'Bookmark code copied. Paste it as the URL of a new bookmark.' : 'Copy failed.', 'info')}>Copy bookmark code</Button>
         </div>
-        <p className="text-[9px] text-slate-500">The fill bookmark matches fields by their labels and tells you any it could not fill. Your login is never sent to SprayOps.</p>
+        <p className="text-[9px] text-slate-500">The fill bookmark auto-fills: coordinates (DDMMSS.SN format), radius, COA Identifier from your company settings, aircraft, times, and altitudes. Your login is never sent to SprayOps.</p>
       </div>
 
       <div className="space-y-1">
@@ -101,11 +107,14 @@ const FilePanel = ({ notam, company, exemptionNo, onPatch, notify, workOrders })
           <Button type="button" variant="secondary" onClick={() => { if (window.confirm('Mark this NOTAM as cancelled? Remember to cancel it with Flight Service too.')) onPatch(notam.id, { status: 'Cancelled' }); }}>Cancel</Button>
         </div>
       )}
+      <div className="flex justify-end">
+        <button type="button" onClick={() => { if (window.confirm('Delete this NOTAM entry? Use this for duplicates or NOTAMs you never filed. This cannot be undone.')) onDelete?.('notam_logs', notam.id); }} className="text-[10px] font-black uppercase text-red-400 hover:text-red-300">Delete NOTAM</button>
+      </div>
     </div>
   );
 };
 
-const NotamPlanner = ({ workOrders, notams, company, exemptionNo, onCreateBubble, onPatch, notify }) => {
+const NotamPlanner = ({ workOrders, notams, company, exemptionNo, onCreateBubble, onPatch, onDelete, notify }) => {
   const tz = company?.timezone ?? -6;
   const [planDate, setPlanDate] = useState(new Date(Date.now() + 86400000).toLocaleDateString('en-CA'));
   const [preMin, setPreMin] = useState(String(DEFAULT_PRE_MIN));
@@ -215,7 +224,7 @@ const NotamPlanner = ({ workOrders, notams, company, exemptionNo, onCreateBubble
                 <span>{n.notamNumber || 'Draft'} · {n.radius} NM · {n.workOrderIds.length} job{n.workOrderIds.length === 1 ? '' : 's'} · {n.windowStartUtc ? formatReadableUtc(new Date(n.windowStartUtc)) : ''}</span>
                 <span className="text-[#9cd33b]">{n.status}</span>
               </button>
-              {openId === n.id && <div className="mt-2"><FilePanel notam={n} company={company} exemptionNo={exemptionNo} onPatch={onPatch} notify={notify} workOrders={workOrders} /></div>}
+              {openId === n.id && <div className="mt-2"><FilePanel notam={n} company={company} exemptionNo={exemptionNo} onPatch={onPatch} onDelete={onDelete} notify={notify} workOrders={workOrders} /></div>}
             </div>
           ))}
         </div>

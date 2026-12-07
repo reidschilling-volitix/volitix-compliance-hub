@@ -1,6 +1,7 @@
 ﻿import React, { useState } from 'react';
 import { Navigation, X, Edit3, Trash2, Plus, Copy } from 'lucide-react';
 import { Card, Button, tw as uiTw } from './ui/components';
+import NotamPlanner from './NotamPlanner';
 
 // TW Config Objects - Exact match from original
 const tw = {
@@ -29,7 +30,7 @@ const copyToClipboard = (text) => {
   document.body.removeChild(textArea);
 };
 
-const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDelete, derived, generate, notify, company }) => {
+const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDelete, derived, generate, notify, company, workOrders = [], exemptionNo, onCreateBubble, onPatch }) => {
   const [pasteVal, setPasteVal] = useState('');
   const [parsedSuccess, setParsedSuccess] = useState(false);
 
@@ -284,6 +285,7 @@ const NotamTab = ({ notams, isEditing, state, setState, onCancel, onSubmit, onDe
           <Plus size={16} /> Create NOTAM
         </Button>
       </Card>
+      <NotamPlanner workOrders={workOrders} notams={notams} company={company} exemptionNo={exemptionNo}       onCreateBubble={onCreateBubble} onPatch={onPatch} onDelete={onDelete} notify={notify} />
       <div className="bg-slate-900/80 backdrop-blur-md border border-slate-700/50 rounded-[3rem] overflow-hidden shadow-2xl">
       <div className="overflow-x-auto">
       <table className="w-full text-left text-[11px] min-w-[600px]">

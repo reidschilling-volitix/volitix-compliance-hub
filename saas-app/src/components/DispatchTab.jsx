@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Send, Plus, Globe, X, Edit3, Trash2, MapPin, Eye } from 'lucide-react';
-import { Button, Card, FormCard, Input, Select, TableCard, tw } from './ui/components';
+import { Send, Plus, Globe, X, Pencil, MapPin, Eye } from 'lucide-react';
+import { Button, Card, CustomerSelect, FormCard, Input, Select, TableCard, tw } from './ui/components';
 import FieldMapper from './FieldMapper';
 import WorkOrderViewModal from './WorkOrderViewModal';
+import { getJobAcres } from '../utils/geometry';
 
 const PESTICIDE_TYPES = ['Fungicide','Herbicide','Insecticide','Miticide','Nematicide','Plant Growth Regulator','Rodenticide','Other'];
 
@@ -142,11 +143,6 @@ const DispatchTab = ({ workOrders, setWorkOrders, customers, products, notify, c
     notify('Dispatch order sent to ops.', 'success');
   };
 
-  const handleDelete = (id) => {
-    setWorkOrders((prev) => prev.filter((item) => item.id !== id));
-    notify('Dispatch order deleted.', 'success');
-  };
-
 
   // --- Map/FieldMapper/Google Earth/KML UI for all roles ---
   // (Each field card has its own FieldMapper controlled by activeMapFieldIdx)
@@ -168,31 +164,17 @@ const DispatchTab = ({ workOrders, setWorkOrders, customers, products, notify, c
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
         <Input label="Job Title" value={state.title} onChange={(e) => setState({ ...state, title: e.target.value })} required />
         <div className="flex flex-col gap-2 min-w-0">
-          <Select
+          <CustomerSelect
             label="Customer"
-            value={inlineCustomer ? 'ADD_NEW' : state.customer}
-            onChange={(e) => {
-              if (e.target.value === 'ADD_NEW') {
-                setInlineCustomer(true);
-              } else {
-                setInlineCustomer(false);
-                setState({ ...state, customer: e.target.value });
-              }
+            value={inlineCustomer ? '' : state.customer}
+            customers={customers}
+            onAddNew={() => setInlineCustomer(true)}
+            onChange={(name) => {
+              setInlineCustomer(false);
+              setState({ ...state, customer: name });
             }}
-            required
-          >
-            <option className="bg-slate-900" value="">
-              Select Customer...
-            </option>
-            {customers.map((customer) => (
-              <option className="bg-slate-900" key={customer.id} value={customer.name}>
-                {customer.name}
-              </option>
-            ))}
-            <option className="bg-slate-800 text-[#9cd33b]" value="ADD_NEW">
-              + Create New Customer
-            </option>
-          </Select>
+            required={!inlineCustomer}
+          />
           {inlineCustomer && (
             <div className="p-6 bg-slate-950 border border-[#9cd33b]/50 rounded-2xl space-y-4 min-w-0 mt-2">
               <div className="flex justify-between items-center border-b border-slate-800 pb-3">
@@ -453,7 +435,7 @@ const DispatchTab = ({ workOrders, setWorkOrders, customers, products, notify, c
                       ? job.products.map((prod, i) => <span key={i} className="block text-[10px] text-[#9cd33b] font-bold uppercase break-words">{prod}</span>)
                       : <span className="text-[10px] text-[#9cd33b] font-bold uppercase break-words">{String(job.chemical)}</span>}
                   </td>
-                  <td className={tw.td}>{Number(job.acres).toFixed(2)}</td>
+                  <td className={tw.td}>{getJobAcres(job).toFixed(2)}</td>
                   <td className={tw.td}>{job.appRate ? `${job.appRate} GPA` : ''}</td>
                   <td className={tw.td}>
                     {Array.isArray(job.fields) && job.fields.length > 0 ? (
@@ -487,22 +469,7 @@ const DispatchTab = ({ workOrders, setWorkOrders, customers, products, notify, c
                         >
                           <Eye size={16} />
                         </button>
-                        {(() => {
-                          const jobFields = Array.isArray(job.fields) ? job.fields.filter((f) => f.kmlData || (f.latDec && f.lonDec)) : [];
-                          const hasMap = jobFields.length > 0 || job.kmlData || (job.finalLat && job.finalLon);
-                          return hasMap ? (
-                            <button
-                              type="button"
-                              title="View Map"
-                              onClick={() => { setMapViewJob(job); setMapViewFieldIdx(0); }}
-                              className="p-2 rounded-lg text-blue-400 hover:bg-blue-500/10 transition-colors"
-                            >
-                              <MapPin size={16} />
-                            </button>
-                          ) : null;
-                        })()}
-                        <button onClick={() => { setState(job); setIsEditing(true); }} className={tw.actionBtnEdit}><Edit3 size={16} /></button>
-                        <button onClick={() => handleDelete(job.id)} className={tw.actionBtnDel}><Trash2 size={16} /></button>
+                        <button type="button" title="Edit" onClick={() => { setState(job); setIsEditing(true); }} className="p-2 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-slate-800 transition-colors"><Pencil size={16} /></button>
                     </div>
                   </td>
                 </tr>

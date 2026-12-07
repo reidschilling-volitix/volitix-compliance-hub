@@ -1,4 +1,4 @@
-const functions = require('firebase-functions');
+﻿const functions = require('firebase-functions');
 const { onRequest } = require('firebase-functions/v2/https');
 const admin = require('firebase-admin');
 const Stripe = require('stripe');
@@ -1104,5 +1104,122 @@ exports.getFieldBoundary = onRequest({ timeoutSeconds: 120 }, async (req, res) =
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || 'Internal server error.' });
+  }
+});
+
+// AI cleanup/merge of as-applied controller screenshots for customer reports (Gemini image editing on Vertex AI).
+const AI_IMAGE_PROMPTS = {
+  cleanup: 'This is a screenshot from a drone spray controller showing the area that was sprayed, over satellite imagery. '
+    + 'Remove ONLY the overlay clutter: every numbered circle badge, every green/orange waypoint dot and arrow marker, every date/time text stamp (for example "2026-07-06 21:33"), '
+    + 'the white or dashed outlines of other fields, and any other app buttons or labels added by the controller software. '
+    + 'Leave the satellite imagery, the road and town labels that are part of the map, and the yellow/gold spray-coverage swaths with their white flight lines exactly as they are. '
+    + 'Fill each removed spot so it blends with its surroundings. Do not add, move or reshape anything. Keep the same framing, orientation, size and aspect ratio.',
+  stitch: 'These photos are overlapping views of ONE drone spray job on a controller map screen, taken at different pan positions. '
+    + 'Stitch them into ONE larger, seamless map image by aligning the overlapping areas (match roads, place labels, field edges, tree lines and the yellow/gold spray-coverage shapes). '
+    + 'The output must contain the union of all the views: do not crop any view, make the canvas larger than a single photo, and keep every yellow/gold coverage area from every photo in its correct position relative to the others. '
+    + 'Correct any perspective or screen glare so the map looks like one flat top-down image. Keep the controller map imagery and labels as they appear; do not invent new coverage, roads or fields.',
+  fill: 'Image 1 is an already registered satellite-map mosaic with some blank white canvas gaps. Image 2 is a binary mask: WHITE means preserve image 1 exactly, BLACK means fill that missing area. '
+    + 'Create a complete continuous satellite map by extending the neighboring terrain, roads, fields, and forest into only the black mask regions. '
+    + 'Do not move, alter, crop, redraw, or remove anything in white mask regions. Never add spray coverage; only infer background map imagery in black regions. Return the same canvas framing and aspect ratio.',
+  approximate: 'Create a visually coherent customer-presentation map using these images. Image 1 is the work-order satellite map and must define the overall map framing, terrain, roads, and field locations. The remaining images are controller screenshots of the same job. '
+    + 'Use their yellow/gold as-applied coverage patterns as visual guidance and place similar coverage over the corresponding fields in the work-order map. Aim for a good visual resemblance, not survey-grade positional accuracy. '
+    + 'Keep the work-order map recognizable, show all fields and coverage in one continuous satellite-map view, and avoid blank white areas, screenshot borders, controller UI, timestamps, or duplicated map panels. '
+    + 'Do not add coverage to distant or unrelated fields. Return one polished image with the same framing as image 1. This is an approximate illustration, not a geospatially exact as-applied record.',
+  flush: 'You are given a stitched controller-map image that may contain white/blank cutout regions from stitching. '
+    + 'Fill those blank regions so the whole frame becomes one continuous satellite map background that matches nearby roads, fields, woods, and labels. '
+    + 'Preserve all existing non-blank pixels exactly where they are, especially every yellow/gold spray-coverage swath and white flight line. '
+    + 'Do not move, shrink, rotate, redraw, or invent spray coverage. Remove only seam artifacts and fill only missing blank map areas naturally.',
+};
+
+const { GoogleAuth } = require('google-auth-library');
+const vertexAuth = new GoogleAuth({ scopes: 'https://www.googleapis.com/auth/cloud-platform' });
+
+const AI_DATA_URL = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
+const toInlinePart = (dataUrl) => {
+  const match = AI_DATA_URL.exec(String(dataUrl || ''));
+  return match ? { inline_data: { mime_type: match[1], data: match[2] } } : null;
+};
+
+// Keyless: the function's own service account calls Vertex AI, so no API key is stored anywhere.
+const callImageModel = async (parts, modelOverride) => {
+  const model = modelOverride || process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+  const location = process.env.VERTEX_LOCATION || 'global';
+  const projectId = process.env.GCLOUD_PROJECT || (await vertexAuth.getProjectId());
+  const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
+  const client = await vertexAuth.getClient();
+  const { token } = await client.getAccessToken();
+  const response = await fetch(`https://${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2, responseModalities: ['TEXT', 'IMAGE'] } }),
+  });
+  if (!response.ok) {
+    console.error('Image model call failed', response.status, (await response.text()).slice(0, 500));
+    throw new Error('upstream');
+  }
+  const data = await response.json();
+  const inline = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.inlineData || p.inline_data).find(Boolean);
+  if (!inline?.data) throw new Error('noimage');
+  return { mime_type: inline.mimeType || inline.mime_type || 'image/png', data: inline.data };
+};
+
+exports.aiImageEdit = onRequest({ timeoutSeconds: 300, memory: '1GiB' }, async (req, res) => {
+  setCors(req, res);
+  if (!requirePost(req, res)) return;
+
+  try {
+    await getUserAndTenant(req);
+  } catch (error) {
+    return res.status(401).json({ error: 'Sign in again to use AI tools.' });
+  }
+
+  try {
+    const mode = ['merge', 'fill', 'approximate'].includes(req.body?.mode) ? req.body.mode : 'cleanup';
+    const images = Array.isArray(req.body?.images) ? req.body.images.slice(0, 5) : [];
+    if (!images.length) return res.status(400).json({ error: 'No images provided.' });
+
+    const imageParts = images.map(toInlinePart);
+    if (imageParts.some((p) => !p)) return res.status(400).json({ error: 'Images must be JPEG, PNG or WebP.' });
+    const referencePart = req.body?.reference ? toInlinePart(req.body.reference) : null;
+    if (mode === 'fill' && !referencePart) return res.status(400).json({ error: 'A map preservation mask is required.' });
+    if (req.body?.reference && !referencePart) return res.status(400).json({ error: 'The map preservation mask must be a JPEG, PNG or WebP image.' });
+    if (JSON.stringify({ imageParts, referencePart }).length > 24 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Images are too large.' });
+    }
+
+    let result;
+    if (mode === 'approximate') {
+      result = await callImageModel([{ text: AI_IMAGE_PROMPTS.approximate }, ...imageParts]);
+    } else if (mode === 'fill') {
+      result = await callImageModel([{ text: AI_IMAGE_PROMPTS.fill }, imageParts[0], referencePart]);
+    } else if (mode === 'cleanup') {
+      result = await callImageModel([{ text: AI_IMAGE_PROMPTS.cleanup }, imageParts[0]]);
+    } else if (imageParts.length === 1) {
+      result = await callImageModel([{ text: AI_IMAGE_PROMPTS.cleanup }, imageParts[0]]);
+    } else {
+      // Stitch first while overlap cues are intact, then clean clutter, then flush any white/cutout gaps into continuous map texture.
+      const stitchParts = [{ text: AI_IMAGE_PROMPTS.stitch }, ...imageParts];
+      let stitched;
+      try {
+        stitched = await callImageModel(stitchParts, process.env.GEMINI_STITCH_MODEL || 'gemini-3-pro-image-preview');
+      } catch (_) {
+        stitched = await callImageModel(stitchParts);
+      }
+      let cleaned = stitched;
+      try {
+        cleaned = await callImageModel([{ text: AI_IMAGE_PROMPTS.cleanup }, { inline_data: stitched }]);
+      } catch (_) {
+        // Keep stitched output if cleanup fails.
+      }
+      try {
+        result = await callImageModel([{ text: AI_IMAGE_PROMPTS.flush }, { inline_data: cleaned }]);
+      } catch (_) {
+        result = cleaned;
+      }
+    }
+    return res.json({ image: `data:${result.mime_type};base64,${result.data}` });
+  } catch (error) {
+    console.error('aiImageEdit error', error);
+    return res.status(502).json({ error: error.message === 'noimage' ? 'The AI did not return an image. Try again.' : 'The AI service could not process this image. Try again.' });
   }
 });

@@ -1,5 +1,13 @@
 // Shared geometry utilities for field mapping and area calculations
 
+// Total acres for a work order; older records only store acres per field.
+export const getJobAcres = (job) => {
+  const top = parseFloat(job?.acres);
+  if (Number.isFinite(top) && top > 0) return top;
+  const fieldSum = (Array.isArray(job?.fields) ? job.fields : []).reduce((s, f) => s + (parseFloat(f?.acres) || 0), 0);
+  return fieldSum || (Number.isFinite(top) ? top : 0);
+};
+
 // Haversine distance in meters between two [lat,lon] pairs
 export const haversineDist = ([lat1, lon1], [lat2, lon2]) => {
   const R = 6371000;
@@ -26,3 +34,49 @@ export const polygonAreaSqM = (pts) => {
   }
   return Math.abs(area) / 2;
 };
+
+// Extract each polygon's [lat,lon] point list from a KML string with one or more <coordinates> blocks
+export const parseKmlPolygons = (kmlData) => {
+  if (!kmlData || typeof kmlData !== 'string') return [];
+  const blocks = [...kmlData.matchAll(/<coordinates>([\s\S]*?)<\/coordinates>/gi)];
+  return blocks
+    .map((m) => (m[1] || '').trim().split(/\s+/).map((pair) => {
+      const [lonS, latS] = pair.split(',');
+      const lat = parseFloat(latS);
+      const lon = parseFloat(lonS);
+      return (!Number.isNaN(lat) && !Number.isNaN(lon)) ? [lat, lon] : null;
+    }).filter(Boolean))
+    .filter((pts) => pts.length >= 3);
+};
+
+const wrapPolygonAsKml = (pts) => {
+  const coordStr = pts.map(([lat, lon]) => `${lon},${lat},0`).join(' ');
+  return `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>${coordStr}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>`;
+};
+
+// If a field's KML contains multiple polygons (e.g. one file covering several fields),
+// split it into one field entry per polygon so each can be logged/combined independently.
+export const splitMultiPolygonField = (field) => {
+  const polygons = parseKmlPolygons(field?.kmlData);
+  if (polygons.length <= 1) return [field];
+  return polygons.map((pts, idx) => {
+    const acres = polygonAreaSqM(pts) * 0.000247105;
+    const centerLat = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const centerLon = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    const baseId = field.id || field._fid || 'field';
+    return {
+      ...field,
+      id: `${baseId}-poly-${idx + 1}`,
+      _fid: `${baseId}-poly-${idx + 1}`,
+      name: `${field.name || 'Field'} - ${idx + 1}`,
+      acres: acres.toFixed(2),
+      kmlData: wrapPolygonAsKml(pts),
+      kmlFileName: field.kmlFileName ? `${field.kmlFileName} (${idx + 1})` : `Field ${idx + 1}`,
+      finalLat: centerLat.toFixed(6),
+      finalLon: centerLon.toFixed(6),
+      latDec: Math.abs(centerLat).toFixed(6),
+      lonDec: Math.abs(centerLon).toFixed(6),
+    };
+  });
+};
+

@@ -2,22 +2,22 @@ import { toFaaDms } from './notamPlanner';
 import { normalizeAircraftRegistration } from './flightLogBackfill';
 
 export const UOA_URL = 'https://www.1800wxbrief.com/Website/uoa';
+export const DEFAULT_WXBRIEF_COA = '2026-CSA-19194-44807';
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Format coordinates for wxbrief: DDMMSS.SN DDDMMSS.SW format with decimal seconds
-// Example: 390007.3N0772900.4W (39°00'07.3"N 077°29'00.4"W)
+// Format coordinates for wxbrief: DDMMSSN DDDMMSSW, whole seconds, no separator.
+// Example: 381318N0901223W (38°13'18"N 090°12'23"W)
 const formatWxbriefDms = (lat, lon) => {
   const formatDms = (decimal, isLon) => {
     const value = parseFloat(decimal);
     if (!Number.isFinite(value)) return '';
-    const abs = Math.abs(value);
-    const deg = Math.floor(abs);
-    const minDecimal = (abs - deg) * 60;
-    const min = Math.floor(minDecimal);
-    const sec = (minDecimal - min) * 60;
+    const totalSec = Math.round(Math.abs(value) * 3600);
+    const deg = Math.floor(totalSec / 3600);
+    const min = Math.floor((totalSec % 3600) / 60);
+    const sec = totalSec % 60;
     const hemi = isLon ? (value < 0 ? 'W' : 'E') : (value < 0 ? 'S' : 'N');
-    return `${String(deg).padStart(isLon ? 3 : 2, '0')}${String(min).padStart(2, '0')}${sec.toFixed(1).padStart(4, '0')}${hemi}`;
+    return `${String(deg).padStart(isLon ? 3 : 2, '0')}${String(min).padStart(2, '0')}${String(sec).padStart(2, '0')}${hemi}`;
   };
   return `${formatDms(lat, false)}${formatDms(lon, true)}`;
 };
@@ -99,23 +99,29 @@ const inputs=[...document.querySelectorAll('input,textarea,select')].filter(e=>e
 const radios=[...document.querySelectorAll('input[type=radio]')];
 const texts=[...document.querySelectorAll('a,label,span,td,div,b,u,p')].filter(x=>!x.children.length);
 const after=(s,n)=>{const l=texts.find(x=>x.textContent.trim().toLowerCase().startsWith(s));if(!l)return null;const r=inputs.filter(i=>l.compareDocumentPosition(i)&4);return r[n||0]||null};
-const set=(el,v)=>{if(!el||!v)return false;const p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(el,v);['input','change','blur'].forEach(ev=>el.dispatchEvent(new Event(ev,{bubbles:true})));return true};
+const set=(el,v)=>{if(!el||!v)return false;const p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;el.focus();Object.getOwnPropertyDescriptor(p,'value').set.call(el,v);['input','keyup','change'].forEach(ev=>el.dispatchEvent(new Event(ev,{bubbles:true})));el.blur();return true};
 const ok=[],bad=[];
 const put=(n,el,v)=>(set(el,v)?ok:bad).push(n);
 put('Aircraft ID',after('aircraft id'),d.aircraft);
 const agl=radios.find(r=>(((r.nextSibling&&r.nextSibling.textContent)||(r.parentElement&&r.parentElement.textContent)||'').trim().toLowerCase().startsWith('agl')));
 if(agl){agl.click();ok.push('AGL')}else bad.push('AGL');
-put('Lower',after('lower'),d.lower);
+await new Promise(r=>requestAnimationFrame(()=>setTimeout(r,60)));
+const lowerEl = after('lower') || inputs.find(el=>{const t=(el.parentElement?.textContent||el.textContent||'').toLowerCase();return t.includes('lower')||t.includes('sfc')});
+if(lowerEl&&(lowerEl.disabled||lowerEl.readOnly)){if(String(lowerEl.value).toUpperCase()==='SFC')ok.push('Lower (SFC)');else put('Lower',lowerEl,d.lower)}else put('Lower',lowerEl,'SFC');
 put('Upper',after('upper'),d.upper);
 put('Center Point',after('center point'),d.center);
 put('Radius',after('radius'),d.radius);
-put('COA Identifier',after('coa identifier'),d.coa);
+const coaEl = after('coa identifier') || after('coa') || inputs.find(el=>{const p=el.parentElement?.textContent||'';return p.toLowerCase().includes('coa')});
+put('COA Identifier',coaEl,d.coa);
 put('Start date',after('start date',0),d.startDate);
 put('Start time',after('start date',1),d.startTime);
 put('End date',after('end date',0),d.endDate);
 put('End time',after('end date',1),d.endTime);
 [after('start date',2),after('end date',2)].forEach((s,i)=>{if(s&&s.tagName==='SELECT'){const o=[...s.options].find(x=>x.text.trim().toUpperCase()===String(d.tz).toUpperCase());if(o){set(s,o.value);ok.push(i?'End zone':'Start zone')}else bad.push(i?'End zone':'Start zone')}});
 put('Additional info',after('additional information'),d.additional);
+// Re-fire events top to bottom (including prefilled Contact Information) so every validator re-runs.
+const touch=el=>{if(!el)return;el.focus();['input','change'].forEach(ev=>el.dispatchEvent(new Event(ev,{bubbles:true})));el.dispatchEvent(new Event('blur',{bubbles:true}));el.blur()};
+[after('aircraft id'),lowerEl,after('upper'),after('center point'),after('radius'),after('start date',0),after('start date',1),after('end date',0),after('end date',1),after('contact information'),after('additional information'),coaEl].forEach(touch);
 alert('SprayOps filled: '+(ok.join(', ')||'nothing')+(bad.length?'\\nCheck manually: '+bad.join(', '):'')+'\\nReview everything before pressing Submit.');
 })();`;
 
