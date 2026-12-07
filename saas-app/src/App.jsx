@@ -2037,7 +2037,7 @@ function App() {
                     </span>
                   )}
                 </span>
-                {!sidebarCollapsed && <span className={`hidden lg:inline text-[11px] uppercase tracking-widest ml-4 truncate ${activeTab === t.id ? 'font-black' : 'font-bold'}`}>{t.label}</span>}
+                {!sidebarCollapsed && <span className={`hidden lg:inline text-[11px] uppercase tracking-widest ml-4 ${activeTab === t.id ? 'font-black' : 'font-bold'}`}>{t.label}</span>}
                 {!sidebarCollapsed && workOrderBadge > 0 && activeTab !== t.id && (
                   <span className="hidden lg:flex ml-auto items-center justify-center min-w-[18px] h-[18px] px-1 bg-amber-500 text-[#020617] text-[8px] font-black rounded-full">
                     {workOrderBadge > 9 ? '9+' : workOrderBadge}

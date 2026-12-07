@@ -190,8 +190,8 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
             <ShieldCheck size={28} />
           </div>
           <div className="min-w-0">
-            <h2 className="text-xl font-black uppercase tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-slate-100 to-slate-400 truncate">FAA Reporting</h2>
-            <p className="text-[10px] text-[#9cd33b] font-black uppercase tracking-widest mt-1 truncate">Generate monthly compliance summaries</p>
+            <h2 className="text-xl font-black uppercase tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-slate-100 to-slate-400">FAA Reporting</h2>
+            <p className="text-[10px] text-[#9cd33b] font-black uppercase tracking-widest mt-1">Generate monthly compliance summaries</p>
           </div>
         </div>
         <div className="flex flex-col sm:flex-row w-full md:w-auto gap-3">

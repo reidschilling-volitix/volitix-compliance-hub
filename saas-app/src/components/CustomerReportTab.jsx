@@ -649,7 +649,7 @@ const CustomerReportTab = ({ company, customers = [], logs = [], products: catal
                 {THEME_LIST.map((t) => (
                   <button key={t.id} type="button" onClick={() => patch({ theme: t.id })} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-[10px] font-black uppercase tracking-widest ${(draft.theme || 'harvest') === t.id ? 'border-[#9cd33b] bg-[#9cd33b]/10 text-[#9cd33b]' : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'}`}>
                     <span className="flex shrink-0 overflow-hidden rounded-md border border-slate-600">{t.swatch.map((c) => <span key={c} style={{ background: c, width: 14, height: 22, display: 'block' }} />)}</span>
-                    {t.label}
+                    <span className="truncate">{t.label}</span>
                   </button>
                 ))}
               </div>
