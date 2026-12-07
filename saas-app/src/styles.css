@@ -48,18 +48,22 @@
 
 /* Utility classes from original */
 .thead {
+  display: table-header-group;
   @apply bg-slate-800/60 text-slate-400 uppercase text-[9px] font-black tracking-widest border-b border-slate-800;
 }
 
 .th {
+  display: table-cell;
   @apply p-6 text-left;
 }
 
 .td {
+  display: table-cell;
   @apply p-6;
 }
 
 .tr {
+  display: table-row;
   @apply hover:bg-slate-800/40;
 }
 
