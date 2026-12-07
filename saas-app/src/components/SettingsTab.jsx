@@ -326,7 +326,7 @@ const SettingsTab = ({ company, setCompany, handleCompanySettingsSave, customUse
       )}
 
       {canManageCompany && (
-        <FormCard title="Team Members" icon={Users} onSubmit={(e) => e.preventDefault()} submitLabel="">
+        <FormCard title="Team Members" icon={Users} onSubmit={null} submitLabel={null}>
           {teamLoading ? (
             <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest text-center py-4">Loading team...</p>
           ) : teamMembers.length === 0 ? (

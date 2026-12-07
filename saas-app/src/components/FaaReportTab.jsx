@@ -1,9 +1,27 @@
 ﻿import { useMemo, useState } from 'react';
 import { FileText, Printer, Navigation, Mail, ShieldCheck, History, Eye, Trash2 } from 'lucide-react';
 import { Button, Card, Input } from './ui/components';
+import { aircraftRegistrationKey, getKnownFlightLogLocation, normalizeAircraftRegistration } from '../utils/flightLogBackfill';
+
+const LEGACY_LOCATION_LOOKUPS = [
+  { latitude: 38.504681, longitude: -90.034945, city: 'Belleville', state: 'IL' },
+  { latitude: 38.269165, longitude: -90.194817, city: 'Waterloo', state: 'IL' },
+  { latitude: 38.257771, longitude: -90.217966, city: 'Waterloo', state: 'IL' },
+  { latitude: 38.536701, longitude: -90.095331, city: 'Belleville', state: 'IL' },
+  { latitude: 38.450153, longitude: -90.131364, city: 'Millstadt', state: 'IL' },
+  { latitude: 38.444710, longitude: -90.141520, city: 'Millstadt', state: 'IL' },
+  { latitude: 38.409328, longitude: -90.042058, city: 'Millstadt', state: 'IL' },
+  { latitude: 38.381377, longitude: -90.222832, city: 'Waterloo', state: 'IL' },
+  { latitude: 38.381309, longitude: -90.212524, city: 'Columbia', state: 'IL' },
+];
+
+const inferLegacyLocation = (latitude, longitude) => LEGACY_LOCATION_LOOKUPS.find((location) => (
+  Math.abs(location.latitude - latitude) < 0.00001 && Math.abs(location.longitude - longitude) < 0.00001
+));
 
 const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMonth, showFormalReport, setShowFormalReport, notify, logs, workOrders, faaReports = [], setFaaReports, onDelete }) => {
   const [reportSent, setReportSent] = useState(false);
+  const [archivedReport, setArchivedReport] = useState(null);
 
   const monthlyLogs = useMemo(() => {
     if (!reportMonth) return [];
@@ -11,20 +29,78 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
   }, [logs, reportMonth]);
 
   const reportData = useMemo(() => {
-    const activeJobs = workOrders.filter((job) => job.isScheduled && job.status === 'Scheduled');
-    return {
-      totalHours: monthlyLogs.length
-        ? monthlyLogs.reduce((sum, log) => {
-            const mins = parseFloat(log.flightTimeMinutes || 0);
-            if (!isNaN(mins) && mins > 0) return sum + mins / 60;
-            const v = parseFloat(log.flightTimeValue || 0);
-            if (isNaN(v)) return sum;
-            return sum + (log.flightTimeUnit === 'Minutes' ? v / 60 : v);
-          }, 0)
-        : activeJobs.reduce((sum, job) => sum + Number(job.estHoursMax || 1), 0),
-      fleetCount: fleet.length
+    const aircraftByRegistration = new Map(fleet.map((aircraft) => [aircraftRegistrationKey(aircraft.id), aircraft]));
+    const getMinutes = (log) => {
+      const recordedMinutes = Number(log.flightTimeMinutes);
+      if (Number.isFinite(recordedMinutes) && recordedMinutes >= 0) return recordedMinutes;
+      const recordedValue = Number(log.flightTimeValue);
+      return Number.isFinite(recordedValue) ? recordedValue * (log.flightTimeUnit === 'Minutes' ? 1 : 60) : null;
     };
-  }, [workOrders, fleet, monthlyLogs]);
+    const coordinateText = (log) => {
+      const latitude = Number(log.finalLat);
+      const longitude = Number(log.finalLon);
+      return Number.isFinite(latitude) && Number.isFinite(longitude) && (latitude !== 0 || longitude !== 0)
+        ? `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`
+        : '';
+    };
+    const missing = [];
+    const aircraft = new Map();
+    const locations = new Map();
+    const events = [];
+
+    monthlyLogs.forEach((log) => {
+      const registrations = Array.isArray(log.selectedAircraft) ? log.selectedAircraft.filter(Boolean) : [log.selectedAircraft].filter(Boolean);
+      const minutes = getMinutes(log);
+      const coordinates = coordinateText(log);
+      const inferredLocation = getKnownFlightLogLocation(log) || inferLegacyLocation(Number(log.finalLat), Number(log.finalLon));
+      const operatingCity = log.operatingCity && log.operatingCity !== 'Not reported' ? log.operatingCity : inferredLocation?.city || '';
+      const operatingState = log.operatingState && log.operatingState !== 'Not reported' ? log.operatingState : inferredLocation?.state || '';
+      const normalizedRegistrations = registrations.map(normalizeAircraftRegistration).filter(Boolean);
+      const locationKey = [log.locationName, operatingCity, operatingState, coordinates].join('|');
+      if (!registrations.length) missing.push(`${log.date || 'Undated flight'}: aircraft registration`);
+      if (!log.locationName) missing.push(`${log.date || 'Undated flight'}: operating location`);
+      if (!operatingCity || !operatingState) missing.push(`${log.date || 'Undated flight'}: operating city/state`);
+      if (!coordinates) missing.push(`${log.date || 'Undated flight'}: latitude/longitude`);
+      if (minutes === null) missing.push(`${log.date || 'Undated flight'}: flight duration`);
+      if (!log.takeoffLandingDamage || log.takeoffLandingDamage === 'Not reported') missing.push(`${log.date || 'Undated flight'}: takeoff/landing damage status`);
+      if (!log.equipmentMalfunction || log.equipmentMalfunction === 'Not reported') missing.push(`${log.date || 'Undated flight'}: equipment malfunction status`);
+      if (log.lostLinkEventCount === '' || log.lostLinkEventCount === undefined || log.lostLinkDurationMinutes === '' || log.lostLinkDurationMinutes === undefined) missing.push(`${log.date || 'Undated flight'}: lost-link count/duration`);
+      if (log.takeoffLandingDamage === 'Reported' && !log.takeoffLandingDamageDetails) missing.push(`${log.date || 'Undated flight'}: takeoff/landing damage details`);
+      if (log.equipmentMalfunction === 'Reported' && (!(log.equipmentMalfunctionCategories || []).length || !log.equipmentMalfunctionDetails)) missing.push(`${log.date || 'Undated flight'}: equipment malfunction category/details`);
+      if (Number(log.lostLinkEventCount) > 0 && !log.lostLinkDetails) missing.push(`${log.date || 'Undated flight'}: lost-link details`);
+
+      if (log.locationName || log.operatingCity || coordinates) {
+        const location = locations.get(locationKey) || { name: log.locationName || 'Not reported', city: operatingCity || 'Not reported', state: operatingState || 'Not reported', coordinates: coordinates || 'Not reported', flights: 0, aircraft: new Set() };
+        location.flights += 1;
+        normalizedRegistrations.forEach((registration) => location.aircraft.add(registration));
+        locations.set(locationKey, location);
+      }
+      normalizedRegistrations.forEach((registration) => {
+        const fleetAircraft = aircraftByRegistration.get(aircraftRegistrationKey(registration));
+        if (!fleetAircraft?.model) missing.push(`${log.date || 'Undated flight'}: UAS type/model for ${registration}`);
+        const item = aircraft.get(registration) || { registration, model: fleetAircraft?.model || 'Not reported', flights: 0, minutes: 0 };
+        item.flights += 1;
+        item.minutes += minutes || 0;
+        aircraft.set(registration, item);
+      });
+      if (log.takeoffLandingDamage === 'Reported' || log.equipmentMalfunction === 'Reported' || Number(log.lostLinkEventCount) > 0) {
+        events.push({ ...log, registrations: normalizedRegistrations, coordinates });
+      }
+    });
+
+    return {
+      totalHours: Array.from(aircraft.values()).reduce((sum, item) => sum + item.minutes, 0) / 60,
+      fleetCount: fleet.length,
+      flightCount: monthlyLogs.length,
+      aircraft: Array.from(aircraft.values()),
+      locations: Array.from(locations.values()).map((location) => ({ ...location, aircraft: Array.from(location.aircraft).join(', ') || 'Not reported' })),
+      events,
+      missing: Array.from(new Set(missing)),
+      isZeroReport: monthlyLogs.length === 0,
+      flightDetails: monthlyLogs,
+    };
+  }, [fleet, monthlyLogs]);
+  const displayedReport = archivedReport?.reportData || reportData;
 
   const getDaysInMonth = (yyyyMonth) => {
     if (!yyyyMonth) return '';
@@ -41,30 +117,34 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
   const part137No = part137Cert ? part137Cert.licenseNumber : (company.certNo || 'N/A');
 
   const emailAddress = '9-AVS-FS-AFS-700-Correspondence@faa.gov';
-  const emailSubject = `FAA Monthly Report: ${company.name} - ${reportMonth}`;
-  const emailBody = `To whom it may concern,\n\nPlease find attached the monthly flight operations report for ${company.name} (Exemption #${exemptionNo}) for the period of ${reportMonth}.\n\nOfficial Company Email: ${company.email || 'N/A'}\n\nThank you,\n${company.supervisor}`;
+  const emailSubject = `Monthly UAS Operations Report - Exemption 25181 - ${reportMonth}`;
+  const emailBody = `To whom it may concern,\n\nPlease find attached the monthly UAS operations report for Volitix Ag, LLC under Exemption No. 25181 for ${reportMonth}.\n\nThank you,\n${company.supervisor || 'Volitix Ag, LLC'}`;
   const mailtoLink = `mailto:${emailAddress}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
   const gmailLink = `https://mail.google.com/mail/?view=cm&fs=1&to=${emailAddress}&su=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
 
   const handlePrint = async () => {
     const element = document.getElementById('faa-report-content');
-    if (!element) return;
+    if (!element) {
+      notify('Generate the report before saving the PDF.', 'error');
+      return;
+    }
+
+    const filename = `FAA_Report_${String(company.name || 'Volitix_Ag').replace(/[^a-z0-9]+/gi, '_')}_${reportMonth}.pdf`;
 
     try {
       const html2pdfModule = await import('html2pdf.js');
       const html2pdf = html2pdfModule.default || html2pdfModule;
-      const opt = {
+      await html2pdf().set({
         margin: 0.5,
-        filename: `FAA_Report_${company.name}_${reportMonth}.pdf`,
+        filename,
         image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 1.5, useCORS: true, scrollX: 0, scrollY: 0, windowWidth: 1400 },
-        jsPDF: { unit: 'in', format: 'letter', orientation: 'landscape' },
-      };
-      await html2pdf().set(opt).from(element).save();
-      notify('FAA report PDF saved.', 'success');
-    } catch (err) {
-      window.print();
-      notify('Falling back to browser print.', 'info');
+        html2canvas: { scale: 2, useCORS: true },
+        jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' }
+      }).from(element).save();
+      notify('FAA report PDF downloaded.', 'success');
+    } catch (error) {
+      console.error('FAA report PDF generation failed:', error);
+      notify('Unable to save the FAA report as a PDF.', 'error');
     }
   };
 
@@ -80,11 +160,20 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
       return;
     }
 
+    if (!reportData.isZeroReport && reportData.missing.length > 0) {
+      notify('Complete the COA reporting fields on each mission before filing.', 'error');
+      return;
+    }
+
     const archived = {
       id: `faa-${Date.now()}`,
       month: reportMonth,
       companyName: company.name,
-      filedAt: new Date().toISOString()
+      exemptionNumber: exemptionNo,
+      reportDestination: emailAddress,
+      reportData,
+      filedAt: new Date().toISOString(),
+      status: 'Prepared'
     };
 
     if (typeof setFaaReports === 'function') {
@@ -106,8 +195,8 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
           </div>
         </div>
         <div className="flex flex-col sm:flex-row w-full md:w-auto gap-3">
-          <Input type="month" value={reportMonth} onChange={(e) => setReportMonth(e.target.value)} className="sm:w-auto" />
-          <Button onClick={() => setShowFormalReport(!showFormalReport)} className="w-full md:w-auto">
+          <Input type="month" value={reportMonth} onChange={(e) => { setArchivedReport(null); setReportMonth(e.target.value); }} className="sm:w-auto" />
+          <Button onClick={() => { setArchivedReport(null); setShowFormalReport(!showFormalReport); }} className="w-full md:w-auto">
             <FileText size={16} /> {showFormalReport ? 'Close Preview' : 'Generate Report'}
           </Button>
           <Button onClick={sendFaaReport} className="w-full md:w-auto">
@@ -175,131 +264,43 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
               </div>
 
               <div className="text-center md:text-left border-b-2 border-black pb-6">
-                <h1 className="text-3xl md:text-4xl font-bold uppercase tracking-tight text-black">FAA Monthly Report</h1>
+                <h1 className="text-3xl md:text-4xl font-bold uppercase tracking-tight text-black">Monthly UAS Operations Report</h1>
                 <p className="text-lg font-medium text-black mt-1">Period: {reportMonth} ({getDaysInMonth(reportMonth)})</p>
+                <p className="text-sm text-black mt-1">Blanket COA Special Provision F.2 | Exemption No. 25181</p>
               </div>
 
               <section className="space-y-4">
-                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Certificate Information</h2>
+                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Report Identification</h2>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm">
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Company Name</span><span>{company.name || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Chief Supervisor</span><span>{company.supervisor || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Chief Supervisor Email</span><span className="break-all">{company.email || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Pilot in Command</span><span>{company.supervisor || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Pilot in Command Email</span><span className="break-all">{company.email || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Operator's Cert (Part 137/107)</span><span>{part137No}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Operator's State Certificate Number</span><span>{stateCertNo}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">44807 Exemption Number</span><span>{exemptionNo}</span></div>
+                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Proponent</span><span>Volitix Ag, LLC</span></div>
+                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Exemption Number</span><span>25181</span></div>
+                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Reporting Period</span><span>{getDaysInMonth(reportMonth)}</span></div>
+                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Submission Address</span><span className="break-all">{emailAddress}</span></div>
                 </div>
               </section>
 
-              <section className="space-y-4 pt-4">
-                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Pilot Information</h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm">
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Pilot Name</span><span>{company.supervisor || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Pilot Email</span><span className="break-all">{company.email || 'N/A'}</span></div>
-                  <div className="grid grid-cols-2 border-b border-gray-100 py-2"><span className="font-bold">Applicator's State Certificate Number</span><span>{stateCertNo}</span></div>
-                </div>
-              </section>
-
-              {fleet.length > 0 ? fleet.map((d, i) => {
-                const fLogs = monthlyLogs.filter((l) => (l.selectedAircraft || []).includes(d.id));
-                const mins = fLogs.reduce((acc, l) => acc + (parseFloat(l.flightTimeMinutes) || 0), 0);
-                return (
-                  <section key={i} className="space-y-4 pt-6 break-inside-avoid">
-                    <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Information For: {d.model || 'Aircraft'}</h2>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm text-left border-collapse border border-black min-w-[500px]">
-                        <thead className="bg-gray-100">
-                          <tr>
-                            <th className="p-1.5 border border-black font-bold">Manufacturer/Model</th>
-                            <th className="p-1.5 border border-black font-bold">N Number</th>
-                            <th className="p-1.5 border border-black font-bold">Total Aircraft Operational Hours</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className="p-1.5 border border-black">{d.model || 'N/A'}</td>
-                            <td className="p-1.5 border border-black">{d.id || 'N/A'}</td>
-                            <td className="p-1.5 border border-black">{(mins / 60).toFixed(2)} Hours</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                );
-              }) : (
-                <section className="space-y-4 pt-6">
-                  <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Information For: Aircraft</h2>
-                  <p className="text-sm italic text-gray-600">No aircraft recorded in fleet.</p>
+              {displayedReport.isZeroReport ? <section className="border border-black p-4 text-sm"><h2 className="font-bold">Negative Report</h2><p className="mt-2">No UAS operations were conducted during this reporting period.</p></section> : <>
+                <section className="space-y-4 pt-4">
+                  <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">UAS Operations by Aircraft</h2>
+                  <table className="w-full text-sm text-left border-collapse border border-black"><thead className="bg-gray-100"><tr><th className="p-2 border border-black">Registration</th><th className="p-2 border border-black">UAS Type / Model</th><th className="p-2 border border-black">Flights</th><th className="p-2 border border-black">Operation Hours</th></tr></thead><tbody>{displayedReport.aircraft.map((aircraft) => <tr key={aircraft.registration}><td className="p-2 border border-black">{aircraft.registration}</td><td className="p-2 border border-black">{aircraft.model}</td><td className="p-2 border border-black">{aircraft.flights}</td><td className="p-2 border border-black">{(aircraft.minutes / 60).toFixed(2)}</td></tr>)}</tbody></table>
                 </section>
-              )}
+                <section className="space-y-4 pt-4">
+                  <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Operating Locations</h2>
+                  <table className="w-full text-sm text-left border-collapse border border-black"><thead className="bg-gray-100"><tr><th className="p-2 border border-black">Location</th><th className="p-2 border border-black">City, State</th><th className="p-2 border border-black">Latitude, Longitude</th><th className="p-2 border border-black">Flights</th><th className="p-2 border border-black">Aircraft</th></tr></thead><tbody>{displayedReport.locations.map((location, index) => <tr key={`${location.name}-${index}`}><td className="p-2 border border-black">{location.name}</td><td className="p-2 border border-black">{location.city}, {location.state}</td><td className="p-2 border border-black font-mono text-xs">{location.coordinates}</td><td className="p-2 border border-black">{location.flights}</td><td className="p-2 border border-black">{location.aircraft}</td></tr>)}</tbody></table>
+                </section>
+              </>}
 
               <section className="space-y-4 pt-6">
-                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Flight Information</h2>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse border border-black min-w-[1180px]" style={{ fontSize: '9px' }}>
-                    <thead className="bg-gray-100">
-                      <tr>
-                        <th className="p-1.5 border border-black font-bold">Date</th>
-                        <th className="p-1.5 border border-black font-bold">Aircraft</th>
-                        <th className="p-1.5 border border-black font-bold">PIC</th>
-                        <th className="p-1.5 border border-black font-bold">Type of Application</th>
-                        <th className="p-1.5 border border-black font-bold">Chemical / Product</th>
-                        <th className="p-1.5 border border-black font-bold">App Rate (GPA)</th>
-                        <th className="p-1.5 border border-black font-bold">Treated Acreage</th>
-                        <th className="p-1.5 border border-black font-bold">Flight Duration</th>
-                        <th className="p-1.5 border border-black font-bold">Field Name</th>
-                        <th className="p-1.5 border border-black font-bold">Lat, Lon</th>
-                        <th className="p-1.5 border border-black font-bold">Weather (Wind / Temp / Humidity)</th>
-                        <th className="p-2 border border-black font-bold w-[280px]">Drift Management Strategy</th>
-                        <th className="p-1.5 border border-black font-bold">Damage / Malfunctions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {monthlyLogs.length === 0 ? (
-                        <tr><td colSpan="13" className="p-6 text-center italic text-gray-500 border border-black">No operations recorded for this period.</td></tr>
-                      ) : (
-                        <>
-                          {monthlyLogs.map((l) => {
-                            const durationMins = parseFloat(l.flightTimeMinutes || 0);
-                            const durationDisplay = durationMins > 0
-                              ? `${(durationMins / 60).toFixed(2)} hrs`
-                              : l.flightTimeValue ? `${l.flightTimeValue} ${l.flightTimeUnit || ''}`.trim() : 'N/A';
-                            const weather = [
-                              l.windSpeed ? `${l.windSpeed} mph ${l.windDirection || ''}`.trim() : null,
-                              l.temp ? `${l.temp}°${l.tempUnit || 'F'}` : null,
-                              l.humidity ? `${l.humidity}% RH` : null,
-                            ].filter(Boolean).join(' / ') || 'N/A';
-                            return (
-                              <tr key={l.id}>
-                                <td className="p-1.5 border border-black whitespace-nowrap font-bold">{l.date}</td>
-                                <td className="p-1.5 border border-black">{Array.isArray(l.selectedAircraft) ? l.selectedAircraft.join(', ') : l.selectedAircraft || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">{l.picUsername || company.supervisor || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">Pesticide / Agricultural</td>
-                                <td className="p-1.5 border border-black">{l.chemical || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">{l.appRate || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">{l.treatedAcreage || l.totalAcreage || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">{durationDisplay}</td>
-                                <td className="p-1.5 border border-black">{l.locationName || 'N/A'}</td>
-                                <td className="p-1.5 border border-black font-mono text-xs">{l.coordinates || `${l.finalLat || ''}, ${l.finalLon || ''}` || 'N/A'}</td>
-                                <td className="p-1.5 border border-black text-xs">{weather}</td>
-                                <td className="p-2 border border-black align-top leading-relaxed whitespace-normal break-words">{l.driftPractices || l.nozzleDesc || 'N/A'}</td>
-                                <td className="p-1.5 border border-black">{l.incidents && l.incidents !== 'None' ? `${l.incidents}${l.damageDescription ? ': ' + l.damageDescription : ''}` : 'None'}</td>
-                              </tr>
-                            );
-                          })}
-                          <tr className="bg-gray-100 font-bold">
-                            <td className="p-1.5 border border-black" colSpan="6">Monthly Totals</td>
-                            <td className="p-1.5 border border-black">{monthlyLogs.reduce((s, l) => s + (parseFloat(l.treatedAcreage) || parseFloat(l.totalAcreage) || 0), 0).toLocaleString()} ac</td>
-                            <td className="p-1.5 border border-black">{(monthlyLogs.reduce((s, l) => { const m = parseFloat(l.flightTimeMinutes || 0); if (m > 0) return s + m; const v = parseFloat(l.flightTimeValue || 0); return s + (l.flightTimeUnit === 'Minutes' ? v : v * 60); }, 0) / 60).toFixed(2)} hrs</td>
-                            <td className="p-1.5 border border-black" colSpan="5">Operational totals for reporting period</td>
-                          </tr>
-                        </>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Damage, Malfunction, and Lost-Link Events</h2>
+                {displayedReport.isZeroReport || displayedReport.events.length === 0 ? <p className="text-sm">No reported damage, equipment malfunction, or lost-link events.</p> : <table className="w-full text-sm text-left border-collapse border border-black"><thead className="bg-gray-100"><tr><th className="p-2 border border-black">Date / Aircraft</th><th className="p-2 border border-black">Takeoff / Landing Damage</th><th className="p-2 border border-black">Equipment Malfunction</th><th className="p-2 border border-black">Lost Link</th></tr></thead><tbody>{displayedReport.events.map((event) => <tr key={event.id}><td className="p-2 border border-black">{event.date}<br />{event.registrations.join(', ')}</td><td className="p-2 border border-black">{event.takeoffLandingDamage === 'Reported' ? event.takeoffLandingDamageDetails : 'None'}</td><td className="p-2 border border-black">{event.equipmentMalfunction === 'Reported' ? `${(event.equipmentMalfunctionCategories || []).join(', ')}: ${event.equipmentMalfunctionDetails}` : 'None'}</td><td className="p-2 border border-black">{Number(event.lostLinkEventCount) > 0 ? `${event.lostLinkEventCount} event(s), ${event.lostLinkDurationMinutes} min: ${event.lostLinkDetails}` : 'None'}</td></tr>)}</tbody></table>}
+              </section>
+
+              {!displayedReport.isZeroReport && displayedReport.missing.length > 0 && (
+                <section data-html2canvas-ignore="true" className="border-2 border-red-700 p-4 text-sm break-inside-avoid"><h2 className="font-bold text-red-800">Incomplete COA Reporting Data</h2><p className="mt-1">Complete these internal draft fields before filing. This checklist is not included in the saved PDF.</p><ul className="list-disc pl-5 mt-2">{displayedReport.missing.map((item) => <li key={item}>{item}</li>)}</ul></section>
+              )}
+              <section className="space-y-4 pt-4">
+                <h2 className="text-xl font-bold text-black border-b border-gray-300 pb-1">Operational Detail Appendix</h2>
+                <table className="w-full text-xs text-left border-collapse border border-black"><thead className="bg-gray-100"><tr><th className="p-1.5 border border-black">Date / Time / PIC</th><th className="p-1.5 border border-black">Field / Crop</th><th className="p-1.5 border border-black">Product / Acres</th><th className="p-1.5 border border-black">Weather</th></tr></thead><tbody>{displayedReport.flightDetails.map((log) => <tr key={log.id}><td className="p-1.5 border border-black">{log.date}<br />{log.startTime && log.endTime ? `${log.startTime} - ${log.endTime}` : 'Time not reported'}<br />{log.picName || log.picUsername || 'Not reported'}</td><td className="p-1.5 border border-black">{log.locationName || 'Not reported'}<br />{log.whatWasTreated || 'Not reported'}</td><td className="p-1.5 border border-black">{log.chemical || 'Not reported'}<br />{log.treatedAcreage || log.totalAcreage || 'Not reported'} ac</td><td className="p-1.5 border border-black">{[log.windSpeed && `${log.windSpeed} mph ${log.windDirection || ''}`, log.temp && `${log.temp} ${log.tempUnit || 'F'}`, log.humidity && `${log.humidity}% RH`].filter(Boolean).join(' / ') || 'Not reported'}</td></tr>)}</tbody></table>
               </section>
             </div>
           )}
@@ -308,7 +309,7 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
 
       {!showFormalReport && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card className="flex flex-col items-center justify-center text-center space-y-6 min-w-0">
+          <Card className="flex flex-col items-start text-left space-y-6 min-w-0">
             <ShieldCheck size={56} className="text-[#9cd33b] opacity-50 shrink-0" />
             <Button className="w-full py-5 text-sm" onClick={archiveReportToVault}>
               Archive Report to Vault
@@ -346,7 +347,7 @@ const FaaReportTab = ({ company, fleet, certifications, reportMonth, setReportMo
                       <td className="p-5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-6">
                           <button
-                            onClick={() => { setReportMonth(r.month); setShowFormalReport(true); }}
+                            onClick={() => { setArchivedReport(r); setReportMonth(r.month); setShowFormalReport(true); }}
                             className="text-blue-500 hover:text-blue-400 flex items-center gap-2 font-black uppercase tracking-widest text-[10px]"
                           >
                             <Eye size={14} /> View
