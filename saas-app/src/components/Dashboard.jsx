@@ -334,7 +334,7 @@ const Dashboard = ({ fleet = [], company = {}, customUser = {}, logs = [], maint
                     {/* Gridlines */}
                     {[0, 25, 50, 75, 100].map((g) => (
                       <div key={g} className="absolute left-0 right-0 border-t border-slate-800/60" style={{ bottom: `${g}%` }}>
-                        {g > 0 && <span className="absolute -top-2.5 -left-0.5 text-[7px] text-slate-700 font-bold">{chart.fmt(maxVal * g / 100)}</span>}
+                        {g > 0 && <span className="absolute -top-2.5 -left-0.5 text-[7px] text-slate-300 font-bold">{chart.fmt(maxVal * g / 100)}</span>}
                       </div>
                     ))}
                     <div className="flex items-end gap-2 h-full relative z-10">

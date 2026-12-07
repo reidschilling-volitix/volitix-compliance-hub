@@ -95,7 +95,7 @@ const FleetTab = ({ company, setCompany, customUser, subscription, notify, onMan
         </Card>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         {(company.fleet || []).map((drone, idx) => (
           <div key={idx} className="bg-slate-900 border border-slate-800 p-6 rounded-[2rem] flex flex-col gap-2 min-w-0 shadow-xl relative">
             <div className="flex justify-between items-start gap-4">
@@ -199,6 +199,17 @@ const FleetTab = ({ company, setCompany, customUser, subscription, notify, onMan
                   onChange={(e) => {
                     const fleet = [...(company.fleet || [])];
                     fleet[idx].sn = e.target.value;
+                    saveFleet(fleet);
+                  }}
+                />
+
+                <Input
+                  label="FAA Registration No. (used on NOTAM forms)"
+                  placeholder="e.g. FA3XXXXXXX or N-number"
+                  value={drone.regNo || ''}
+                  onChange={(e) => {
+                    const fleet = [...(company.fleet || [])];
+                    fleet[idx].regNo = e.target.value;
                     saveFleet(fleet);
                   }}
                 />
